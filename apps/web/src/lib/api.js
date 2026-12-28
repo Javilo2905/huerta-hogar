@@ -25,12 +25,13 @@ export async function apiFetch(path, options = {}) {
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const hasBody = options.body !== undefined && options.body !== null;
   let res;
   try {
     res = await fetch(`${API_URL}${normalizedPath}`, {
       ...options,
       headers: {
-        'Content-Type': 'application/json',
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
         ...authHeader,
         ...(options.headers || {}),
       },
@@ -41,7 +42,7 @@ export async function apiFetch(path, options = {}) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Error de conexión con la API' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new Error(err.error || err.message || `HTTP ${res.status}`);
   }
   return res.json();
 }

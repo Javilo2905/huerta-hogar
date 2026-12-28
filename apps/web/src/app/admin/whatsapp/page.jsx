@@ -91,8 +91,12 @@ export default function AdminWhatsAppNoraPage() {
     setError('');
     setMensaje('');
     try {
-      const st = await apiFetch('/api/whatsapp/connect', { method: 'POST' });
+      const st = await apiFetch('/api/whatsapp/connect', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
       setStatus(st);
+      if (st?.lastError) setError(st.lastError);
       if (st.connected) {
         const grps = await apiFetch('/api/whatsapp/groups');
         setGroups(grps);
@@ -112,7 +116,10 @@ export default function AdminWhatsAppNoraPage() {
     setError('');
     setMensaje('');
     try {
-      const st = await apiFetch('/api/whatsapp/logout', { method: 'POST' });
+      const st = await apiFetch('/api/whatsapp/logout', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
       setStatus(st);
       setGroups([]);
       setSelectedGroups([]);

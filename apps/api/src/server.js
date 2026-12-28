@@ -13,6 +13,20 @@ import * as wa from './whatsapp.js';
 
 const app = Fastify({ logger: true });
 
+// Permitir body vacío con Content-Type: application/json sin lanzar 400 Bad Request
+app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+  if (!body || !body.trim()) {
+    done(null, {});
+    return;
+  }
+  try {
+    done(null, JSON.parse(body));
+  } catch (err) {
+    err.statusCode = 400;
+    done(err, undefined);
+  }
+});
+
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://huertahogar.com.ar',
   'https://www.huertahogar.com.ar',
@@ -592,12 +606,26 @@ app.get('/api/whatsapp/status', { preHandler: requireStaff }, async () => {
   return wa.getWhatsappStatus(cfg.whatsapp_number);
 });
 
-app.post('/api/whatsapp/connect', { preHandler: requireStaff }, async () => {
-  return wa.connectWhatsapp();
+app.post('/api/whatsapp/connect', { preHandler: requireStaff }, async (req, reply) => {
+  try {
+    return await wa.connectWhatsapp();
+  } catch (err) {
+    return reply.code(500).send({
+      error: 'No se pudo iniciar la vinculación de WhatsApp',
+      details: err?.message || String(err),
+    });
+  }
 });
 
-app.post('/api/whatsapp/logout', { preHandler: requireStaff }, async () => {
-  return wa.logoutWhatsapp();
+app.post('/api/whatsapp/logout', { preHandler: requireStaff }, async (req, reply) => {
+  try {
+    return await wa.logoutWhatsapp();
+  } catch (err) {
+    return reply.code(500).send({
+      error: 'No se pudo desvincular la sesión de WhatsApp',
+      details: err?.message || String(err),
+    });
+  }
 });
 
 app.get('/api/whatsapp/groups', { preHandler: requireStaff }, async () => {
