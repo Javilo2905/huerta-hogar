@@ -1,0 +1,10 @@
+{
+  "name": "Huerta Hogar — Operación y Ventas",
+  "short_name": "Huerta Hogar",
+  "description": "Tienda de electrodomésticos, ventas por WhatsApp con Nora y gestión operativa.",
+  "start_url": "/admin/ventas",
+  "display": "standalone",
+  "background_color": "#F7F8FA",
+  "theme_color": "#0B1F3A",
+  "lang": "es-AR"
+}

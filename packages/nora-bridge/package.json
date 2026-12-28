@@ -1,0 +1,7 @@
+{
+  "name": "@huerta-hogar/nora-bridge",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "description": "Puente modular entre Huerta Hogar, Nexora One Engine (:3020) y Nora Market (WhatsApp)"
+}

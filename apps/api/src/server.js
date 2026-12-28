@@ -1,0 +1,461 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { calcularTriplePrecio } from './pricing.js';
+import * as repo from './repository.js';
+import {
+  notifyNexoraEvent,
+  askNexoraNoraChat,
+  buildDeterministicNoraReply,
+} from '../../../packages/nora-bridge/index.js';
+import { registerMercadoLibreRoutes } from './mercadolibre.js';
+
+const app = Fastify({ logger: true });
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://huertahogar.com.ar',
+  'https://www.huertahogar.com.ar',
+  'https://huertahogar.ar',
+];
+if (process.env.NODE_ENV !== 'production') {
+  DEFAULT_ALLOWED_ORIGINS.push('http://localhost:3000');
+}
+
+const allowedOrigins = (
+  process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+    : DEFAULT_ALLOWED_ORIGINS
+);
+
+await app.register(cors, {
+  origin(origin, cb) {
+    if (!origin || allowedOrigins.includes(origin)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error('Origen no permitido por CORS'), false);
+  },
+  credentials: true,
+});
+
+// Healthcheck
+app.get('/health', async () => ({
+  status: 'ok',
+  service: 'huerta-hogar-api',
+  storage: repo.isUsingDatabase() ? 'postgresql' : 'memory-fallback',
+  currency: 'ARS',
+  timestamp: new Date().toISOString(),
+}));
+
+// ============================================================================
+// AUTENTICACIÓN POR ROLES (HMAC-SHA256 con expiración + credenciales por .env)
+// ============================================================================
+const AUTH_SECRET = process.env.AUTH_SECRET || randomBytes(32).toString('hex');
+if (!process.env.AUTH_SECRET) {
+  app.log.warn('AUTH_SECRET no configurado en .env; usando secreto efímero para esta ejecución.');
+}
+const TOKEN_TTL_SECONDS = Number(process.env.AUTH_TOKEN_TTL_SECONDS || 60 * 60 * 24);
+
+function safeCompareStrings(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function verifyPassword(inputPassword, expectedPlain, expectedSha256Hash) {
+  if (expectedSha256Hash) {
+    const inputHash = createHash('sha256').update(String(inputPassword || '')).digest('hex');
+    return safeCompareStrings(inputHash, expectedSha256Hash.trim().toLowerCase());
+  }
+  if (expectedPlain) {
+    return safeCompareStrings(String(inputPassword || ''), expectedPlain);
+  }
+  return false;
+}
+
+function getConfiguredUsers() {
+  const users = [];
+  if (process.env.SALES_EMAIL && (process.env.SALES_PASSWORD || process.env.SALES_PASSWORD_HASH)) {
+    users.push({
+      email: process.env.SALES_EMAIL.trim(),
+      password: process.env.SALES_PASSWORD || '',
+      passwordHash: process.env.SALES_PASSWORD_HASH || '',
+      nombre: process.env.SALES_NAME || 'Equipo de Ventas',
+      role: 'vendedor',
+    });
+  }
+  if (process.env.ADMIN_EMAIL && (process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD_HASH)) {
+    users.push({
+      email: process.env.ADMIN_EMAIL.trim(),
+      password: process.env.ADMIN_PASSWORD || '',
+      passwordHash: process.env.ADMIN_PASSWORD_HASH || '',
+      nombre: process.env.ADMIN_NAME || 'Dirección General',
+      role: 'gerente',
+    });
+  }
+  return users;
+}
+
+function signAuthToken(user) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    sub: user.email,
+    nombre: user.nombre,
+    role: user.role,
+    iat: nowSec,
+    exp: nowSec + TOKEN_TTL_SECONDS,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHmac('sha256', AUTH_SECRET).update(encodedPayload).digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+function verifyAuthToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [encodedPayload, signature] = token.split('.');
+  if (!encodedPayload || !signature) return null;
+
+  const expectedSig = createHmac('sha256', AUTH_SECRET).update(encodedPayload).digest('base64url');
+  if (!safeCompareStrings(signature, expectedSig)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    if (!payload?.exp || Math.floor(Date.now() / 1000) >= payload.exp) return null;
+    if (!payload?.sub || !payload?.role) return null;
+    return {
+      email: payload.sub,
+      nombre: payload.nombre || payload.sub,
+      role: payload.role,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req) {
+  const header = String(req.headers.authorization || '');
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+
+function requireRoles(allowedRoles) {
+  return async function roleGuard(req, reply) {
+    const token = extractBearerToken(req);
+    const user = verifyAuthToken(token);
+    if (!user) {
+      return reply.code(401).send({ error: 'Sesión inválida o expirada' });
+    }
+    if (allowedRoles && !allowedRoles.includes(user.role)) {
+      return reply.code(403).send({ error: 'No tenés permisos para realizar esta acción' });
+    }
+    req.user = user;
+  };
+}
+
+const requireGerente = requireRoles(['gerente']);
+const requireStaff = requireRoles(['vendedor', 'gerente']);
+
+app.post('/api/auth/login', async (req, reply) => {
+  const { email, password } = req.body || {};
+  const users = getConfiguredUsers();
+  if (users.length === 0) {
+    return reply.code(503).send({
+      error: 'Credenciales de administración no configuradas en el servidor (.env)',
+    });
+  }
+
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const user = users.find(
+    (u) => u.email.toLowerCase() === normalizedEmail && verifyPassword(password, u.password, u.passwordHash)
+  );
+  if (!user) {
+    return reply.code(401).send({ error: 'Usuario o contraseña incorrectos' });
+  }
+  const token = signAuthToken(user);
+  return {
+    token,
+    user: { email: user.email, nombre: user.nombre, role: user.role },
+  };
+});
+
+app.get('/api/auth/me', async (req, reply) => {
+  const user = verifyAuthToken(extractBearerToken(req));
+  if (!user) return reply.code(401).send({ error: 'Sesión inválida o expirada' });
+  return user;
+});
+
+// ============================================================================
+// NORA VENDEDORA DE CLASE MUNDIAL (Chat conectado a catálogo real + Nexora :3020)
+// ============================================================================
+app.post('/api/nora/chat', async (req) => {
+  const { message = '', history = [], productSlug = null, cp = '' } = req.body || {};
+  const [activos, cfg] = await Promise.all([repo.getProductos(), repo.getConfig()]);
+
+  // 1. Intentar Nexora One Engine (:3020)
+  const nexoraReply = await askNexoraNoraChat({
+    message,
+    history,
+    productSlug,
+    cp,
+    catalogCount: activos.length,
+  });
+  if (nexoraReply) return nexoraReply;
+
+  // 2. Motor determinístico de respaldo usando el catálogo real
+  return buildDeterministicNoraReply({
+    message,
+    productSlug,
+    cp,
+    productos: activos,
+    config: cfg,
+  });
+});
+
+// Crear Pedido desde Tienda / Nora (estado pendiente de pago/WhatsApp)
+app.post('/api/pedidos', async (req, reply) => {
+  const result = await repo.createPedido(req.body || {});
+  if (!result) return reply.code(400).send({ error: 'Producto inválido para crear el pedido' });
+
+  notifyNexoraEvent('pedido.creado_nora', {
+    codigo: result.pedido.codigo,
+    total: result.pedido.total,
+    producto: result.producto.nombre,
+  });
+  return reply.code(201).send(result.pedido);
+});
+
+// Configuración global de precios y comisiones
+app.get('/api/config', async () => repo.getConfig());
+
+app.put('/api/config', { preHandler: requireGerente }, async (req) => {
+  return repo.updateConfig(req.body || {});
+});
+
+// Categorías
+app.get('/api/categorias', async () => repo.getCategorias());
+
+// Simulador en vivo de Triple Precio
+app.post('/api/precios/simular', { preHandler: requireStaff }, async (req) => {
+  const { costo_proveedor, precio_lista_web, margen_pct, categoria_id } = req.body || {};
+  const [cats, cfg] = await Promise.all([repo.getCategorias(), repo.getConfig()]);
+  const cat = cats.find((c) => c.id === categoria_id);
+  return calcularTriplePrecio({
+    costo_proveedor,
+    precio_lista_web,
+    margen_pct,
+    config: cfg,
+    recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+  });
+});
+
+// CRUD Productos
+app.get('/api/productos', async (req) => repo.getProductos(req.query || {}));
+
+app.get('/api/productos/:idOrSlug', async (req, reply) => {
+  const prod = await repo.getProductoByIdOrSlug(req.params.idOrSlug);
+  if (!prod) return reply.code(404).send({ error: 'Producto no encontrado' });
+  return prod;
+});
+
+app.post('/api/productos', { preHandler: requireStaff }, async (req, reply) => {
+  const body = req.body || {};
+  if (!body.nombre || body.costo_proveedor == null) {
+    return reply.code(400).send({ error: 'Faltan datos obligatorios: nombre y costo_proveedor' });
+  }
+
+  const nuevo = await repo.createProducto(body);
+  notifyNexoraEvent('producto.creado', { id: nuevo.id, nombre: nuevo.nombre, precio_contado: nuevo.precio_contado });
+  return reply.code(201).send(nuevo);
+});
+
+app.put('/api/productos/:id', { preHandler: requireStaff }, async (req, reply) => {
+  const prod = await repo.updateProducto(req.params.id, req.body || {});
+  if (!prod) return reply.code(404).send({ error: 'Producto no encontrado' });
+  return prod;
+});
+
+app.delete('/api/productos/:id', { preHandler: requireStaff }, async (req, reply) => {
+  const ok = await repo.deleteProducto(req.params.id);
+  if (!ok) return reply.code(404).send({ error: 'Producto no encontrado' });
+  return { ok: true };
+});
+
+// Stock Valorizado (Capital Exhibido)
+app.get('/api/stock/valorizado', { preHandler: requireStaff }, async () => repo.getStockValorizado());
+
+// Caja Diaria Inmutable + Resumen en tiempo real
+app.get('/api/caja', { preHandler: requireGerente }, async () => repo.getCaja());
+
+app.post('/api/caja/gastos', { preHandler: requireGerente }, async (req, reply) => {
+  const { categoria_movimiento, descripcion, medio_pago, monto } = req.body || {};
+  if (!descripcion || !monto || Number(monto) <= 0) {
+    return reply.code(400).send({ error: 'Ingresá una descripción y un monto válido en ARS' });
+  }
+  const nuevo = await repo.createGasto({ categoria_movimiento, descripcion, medio_pago, monto });
+  return reply.code(201).send(nuevo);
+});
+
+// Pedidos & Control de Calidad
+app.get('/api/pedidos', { preHandler: requireStaff }, async () => repo.getPedidos());
+
+app.patch('/api/pedidos/:id/calidad', { preHandler: requireStaff }, async (req, reply) => {
+  const ped = await repo.updatePedidoCalidad(req.params.id, req.body || {});
+  if (!ped) return reply.code(404).send({ error: 'Pedido no encontrado' });
+
+  notifyNexoraEvent('pedido.calidad_actualizada', {
+    codigo: ped.codigo,
+    estado: ped.estado,
+  });
+
+  return ped;
+});
+
+// Comisiones
+app.get('/api/comisiones', { preHandler: requireStaff }, async () => repo.getComisiones());
+
+app.post('/api/comisiones/liquidar', { preHandler: requireGerente }, async () => repo.liquidarComisiones());
+
+// Webhooks base para Mercado Pago y Mercado Libre
+app.post('/api/webhooks/mercadopago', async (req) => {
+  await notifyNexoraEvent('webhook.mercadopago', req.body || {});
+  return { received: true };
+});
+
+app.post('/api/webhooks/mercadolibre', async (req) => {
+  await notifyNexoraEvent('webhook.mercadolibre', req.body || {});
+  return { received: true };
+});
+
+// ============================================================================
+// GESTIÓN DE CATÁLOGO DE PRUEBA (is_demo)
+// ============================================================================
+app.get('/api/demo/summary', { preHandler: requireStaff }, async () => repo.getDemoSummary());
+
+app.delete('/api/demo/purge', { preHandler: requireGerente }, async () => {
+  const res = await repo.purgeDemo();
+  notifyNexoraEvent('demo.purged', {
+    deletedProductos: res.deleted.productos,
+    deletedPedidos: res.deleted.pedidos,
+  });
+  return res;
+});
+
+// ============================================================================
+// PANEL DE WHATSAPP DE NORA (/api/whatsapp/*) — Con modo seguro/simulado local
+// ============================================================================
+const WHATSAPP_GROUPS = [
+  { id: 'grp-caba-gba', nombre: 'Ofertas Huerta Hogar CABA / GBA', miembros: 214, activo: true },
+  { id: 'grp-interior', nombre: 'Línea Blanca — Envíos Interior', miembros: 148, activo: true },
+  { id: 'grp-vip', nombre: 'Clientes VIP & Arquitectos', miembros: 63, activo: true },
+];
+
+const WHATSAPP_INBOX = [
+  {
+    id: 'inq-1',
+    cliente: 'Sofía M. (CP 1425)',
+    mensaje: 'Hola Nora, ¿tienen stock de la Heladera Whirlpool 375L para entrega mañana?',
+    hace: 'Hace 12 min',
+    estado: 'respondido_nora',
+  },
+  {
+    id: 'inq-2',
+    cliente: 'Gustavo R. (CP 5000)',
+    mensaje: '¿Cuánto sale el envío del Lavarropas Drean 8 Kg a Córdoba Capital?',
+    hace: 'Hace 28 min',
+    estado: 'pendiente_cierre',
+  },
+];
+
+let lastOfferSentAt = 0;
+let lastTipSentAt = 0;
+const COOLDOWN_MS = 15000;
+const whatsappOutbox = [];
+
+app.get('/api/whatsapp/status', { preHandler: requireStaff }, async () => {
+  const [ping, cfg] = await Promise.all([notifyNexoraEvent('whatsapp.status_check', {}), repo.getConfig()]);
+  const live = Boolean(ping.ok);
+  return {
+    mode: live ? 'nexora-live' : 'simulated-safe',
+    connected: true,
+    phone: cfg.whatsapp_nora_numero,
+    qrRequired: false,
+    sessionHealth: {
+      status: 'saludable',
+      autoDeleteCredentials: false,
+      note: 'Sesión protegida: nunca se borran credenciales automáticamente.',
+    },
+    inbox: WHATSAPP_INBOX,
+    recentOutbox: whatsappOutbox.slice(0, 6),
+    cooldownSeconds: COOLDOWN_MS / 1000,
+  };
+});
+
+app.get('/api/whatsapp/groups', { preHandler: requireStaff }, async () => WHATSAPP_GROUPS);
+
+app.post('/api/whatsapp/send-offer', { preHandler: requireStaff }, async (req, reply) => {
+  const now = Date.now();
+  if (now - lastOfferSentAt < COOLDOWN_MS) {
+    const waitSec = Math.ceil((COOLDOWN_MS - (now - lastOfferSentAt)) / 1000);
+    return reply.code(429).send({ error: `Cooldown activo. Esperá ${waitSec}s antes de enviar otra oferta.` });
+  }
+
+  const { producto_id, group_ids = [], modo = 'contado' } = req.body || {};
+  const prod = await repo.getProductoByIdOrSlug(producto_id);
+  if (!prod || !prod.activo) return reply.code(400).send({ error: 'Seleccioná un producto activo del catálogo.' });
+  if (!group_ids.length) return reply.code(400).send({ error: 'Seleccioná al menos un grupo de WhatsApp.' });
+
+  lastOfferSentAt = now;
+  const shortUrl = `https://huertahogar.ar/p/${prod.slug}`;
+  const entry = {
+    id: randomUUID(),
+    tipo: 'oferta_placa_9_16',
+    producto: prod.nombre,
+    modo,
+    shortUrl,
+    grupos: group_ids.length,
+    timestamp: new Date().toISOString(),
+  };
+  whatsappOutbox.unshift(entry);
+  await notifyNexoraEvent('whatsapp.offer_dispatched', entry);
+  return { ok: true, entry };
+});
+
+app.post('/api/whatsapp/tips', { preHandler: requireStaff }, async (req, reply) => {
+  const now = Date.now();
+  if (now - lastTipSentAt < COOLDOWN_MS) {
+    const waitSec = Math.ceil((COOLDOWN_MS - (now - lastTipSentAt)) / 1000);
+    return reply.code(429).send({ error: `Cooldown activo. Esperá ${waitSec}s antes de enviar otro tip.` });
+  }
+
+  const { titulo, texto, group_ids = [] } = req.body || {};
+  if (!texto || !group_ids.length) {
+    return reply.code(400).send({ error: 'Ingresá el texto del tip y seleccioná al menos un grupo.' });
+  }
+
+  lastTipSentAt = now;
+  const entry = {
+    id: randomUUID(),
+    tipo: 'tip_compra',
+    titulo: titulo || 'Tip Huerta Hogar',
+    texto,
+    grupos: group_ids.length,
+    timestamp: new Date().toISOString(),
+  };
+  whatsappOutbox.unshift(entry);
+  await notifyNexoraEvent('whatsapp.tip_dispatched', entry);
+  return { ok: true, entry };
+});
+
+// Registrar rutas de derivación e integración con Mercado Libre
+registerMercadoLibreRoutes(app, { repo, preHandler: requireStaff });
+
+const PORT = Number(process.env.PORT || 4000);
+try {
+  await repo.initStorage(app.log);
+  await app.listen({ port: PORT, host: '0.0.0.0' });
+  console.log(`Huerta Hogar API escuchando en http://localhost:${PORT}`);
+} catch (err) {
+  app.log.error(err);
+  process.exit(1);
+}

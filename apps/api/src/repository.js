@@ -1,0 +1,1133 @@
+import { randomUUID } from 'node:crypto';
+import { isDbEnabled, query, verifyDbConnection } from './db.js';
+import { calcularTriplePrecio, roundARS, slugify } from './pricing.js';
+import {
+  config as memConfig,
+  categorias as memCategorias,
+  productos as memProductos,
+  pedidos as memPedidos,
+  cajaMovimientos as memCaja,
+  comisiones as memComisiones,
+} from './store.js';
+import { calcularEnvioCP } from '../../../packages/nora-bridge/index.js';
+
+let useDb = false;
+
+function toNum(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function mapConfigRow(row) {
+  return {
+    id: toNum(row.id, 1),
+    descuento_contado_pct: toNum(row.descuento_contado_pct, 10),
+    recargo_mercadolibre_pct: toNum(row.recargo_mercadolibre_pct, 18),
+    comision_vendedor_pct: toNum(row.comision_vendedor_pct, 3.5),
+    comision_base: row.comision_base || 'venta_neta',
+    cuotas_sin_interes: toNum(row.cuotas_sin_interes, 6),
+    whatsapp_nora_numero: row.whatsapp_nora_numero || process.env.NORA_WHATSAPP_NUMBER || '5491155550199',
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+function mapCategoriaRow(row) {
+  return {
+    id: row.id,
+    nombre: row.nombre,
+    slug: row.slug,
+    recargo_mercadolibre_override:
+      row.recargo_mercadolibre_override != null ? toNum(row.recargo_mercadolibre_override) : null,
+  };
+}
+
+function mapProductoRow(row) {
+  return {
+    id: row.id,
+    sku: row.sku,
+    slug: row.slug,
+    nombre: row.nombre,
+    marca: row.marca,
+    categoria_id: row.categoria_id,
+    categoria_nombre: row.categoria_nombre || 'General',
+    categoria_slug: row.categoria_slug || 'general',
+    descripcion: row.descripcion || '',
+    imagen_url: row.imagen_url || '',
+    costo_proveedor: toNum(row.costo_proveedor),
+    stock_actual: toNum(row.stock_actual),
+    stock_minimo: toNum(row.stock_minimo, 2),
+    precio_lista_web: toNum(row.precio_lista_web),
+    precio_contado: toNum(row.precio_contado),
+    precio_mercadolibre: toNum(row.precio_mercadolibre),
+    activo: Boolean(row.activo),
+    destacado: Boolean(row.destacado),
+    is_demo: Boolean(row.is_demo),
+    meli_item_id: row.meli_item_id || null,
+    meli_status: row.meli_status || 'not_published',
+    meli_permalink: row.meli_permalink || null,
+    created_at: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+export function isUsingDatabase() {
+  return useDb;
+}
+
+export async function initStorage(logger) {
+  if (!isDbEnabled()) {
+    useDb = false;
+    logger?.warn(
+      'NO_DATABASE_URL_FALLBACK: DATABASE_URL no configurada. Usando store.js en memoria (los datos se pierden al reiniciar).'
+    );
+    return { mode: 'memory-fallback' };
+  }
+
+  const check = await verifyDbConnection();
+  useDb = true;
+  logger?.info({ serverTime: check.serverTime }, 'PostgreSQL conectado correctamente.');
+
+  // Seed inicial solo si configuracion_precios o categorias+productos están vacías
+  await ensureSeedIfEmpty(logger);
+  return { mode: 'postgresql', serverTime: check.serverTime };
+}
+
+async function ensureSeedIfEmpty(logger) {
+  try {
+    const cfgRes = await query('SELECT COUNT(*)::int AS cnt FROM configuracion_precios');
+    if (cfgRes.rows[0]?.cnt === 0) {
+      const waNum = process.env.NORA_WHATSAPP_NUMBER || memConfig.whatsapp_nora_numero;
+      await query(
+        `INSERT INTO configuracion_precios
+          (id, descuento_contado_pct, recargo_mercadolibre_pct, comision_vendedor_pct, comision_base, cuotas_sin_interes, whatsapp_nora_numero)
+         VALUES (1, $1, $2, $3, $4, $5, $6)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          memConfig.descuento_contado_pct,
+          memConfig.recargo_mercadolibre_pct,
+          memConfig.comision_vendedor_pct,
+          memConfig.comision_base,
+          memConfig.cuotas_sin_interes,
+          waNum,
+        ]
+      );
+    }
+
+    const catRes = await query('SELECT COUNT(*)::int AS cnt FROM categorias');
+    const prodRes = await query('SELECT COUNT(*)::int AS cnt FROM productos');
+
+    if (catRes.rows[0]?.cnt === 0) {
+      for (const c of memCategorias) {
+        await query(
+          `INSERT INTO categorias (nombre, slug, recargo_mercadolibre_override)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (slug) DO NOTHING`,
+          [c.nombre, c.slug, c.recargo_mercadolibre_override]
+        );
+      }
+    }
+
+    if (catRes.rows[0]?.cnt === 0 && prodRes.rows[0]?.cnt === 0) {
+      const allCats = (await query('SELECT id, slug FROM categorias')).rows;
+      const catBySlug = new Map(allCats.map((c) => [c.slug, c.id]));
+
+      for (const p of memProductos) {
+        const catId = catBySlug.get(p.categoria_slug);
+        if (!catId) continue;
+        await query(
+          `INSERT INTO productos (
+            sku, slug, nombre, marca, categoria_id, descripcion, imagen_url,
+            costo_proveedor, stock_actual, stock_minimo,
+            precio_lista_web, precio_contado, precio_mercadolibre,
+            activo, destacado, is_demo
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+          ON CONFLICT (sku) DO NOTHING`,
+          [
+            p.sku,
+            p.slug,
+            p.nombre,
+            p.marca,
+            catId,
+            p.descripcion,
+            p.imagen_url,
+            p.costo_proveedor,
+            p.stock_actual,
+            p.stock_minimo,
+            p.precio_lista_web,
+            p.precio_contado,
+            p.precio_mercadolibre,
+            p.activo,
+            p.destacado,
+            true,
+          ]
+        );
+      }
+      logger?.info('Seed inicial de categorías y productos demo insertado en tablas vacías.');
+    }
+  } catch (err) {
+    logger?.warn({ err: err.message }, 'No se pudo verificar/ejecutar seed inicial (asegurate de aplicar packages/db/schema.sql).');
+  }
+}
+
+// ============================================================================
+// CONFIGURACIÓN
+// ============================================================================
+export async function getConfig() {
+  if (!useDb) return memConfig;
+  const res = await query('SELECT * FROM configuracion_precios WHERE id = 1');
+  if (res.rows.length === 0) return memConfig;
+  return mapConfigRow(res.rows[0]);
+}
+
+export async function updateConfig(body = {}) {
+  if (!useDb) {
+    if (body.descuento_contado_pct != null) memConfig.descuento_contado_pct = Number(body.descuento_contado_pct);
+    if (body.recargo_mercadolibre_pct != null) memConfig.recargo_mercadolibre_pct = Number(body.recargo_mercadolibre_pct);
+    if (body.comision_vendedor_pct != null) memConfig.comision_vendedor_pct = Number(body.comision_vendedor_pct);
+    if (body.comision_base) memConfig.comision_base = body.comision_base;
+    if (body.cuotas_sin_interes != null) memConfig.cuotas_sin_interes = Number(body.cuotas_sin_interes);
+    memConfig.updated_at = new Date().toISOString();
+
+    if (body.recalcular_catalogo !== false) {
+      for (const p of memProductos) {
+        const cat = memCategorias.find((c) => c.id === p.categoria_id);
+        const calc = calcularTriplePrecio({
+          costo_proveedor: p.costo_proveedor,
+          precio_lista_web: p.precio_lista_web,
+          config: memConfig,
+          recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+        });
+        p.precio_contado = calc.precio_contado;
+        p.precio_mercadolibre = calc.precio_mercadolibre;
+        p.updated_at = memConfig.updated_at;
+      }
+    }
+    return memConfig;
+  }
+
+  const current = await getConfig();
+  const next = {
+    descuento_contado_pct:
+      body.descuento_contado_pct != null ? Number(body.descuento_contado_pct) : current.descuento_contado_pct,
+    recargo_mercadolibre_pct:
+      body.recargo_mercadolibre_pct != null ? Number(body.recargo_mercadolibre_pct) : current.recargo_mercadolibre_pct,
+    comision_vendedor_pct:
+      body.comision_vendedor_pct != null ? Number(body.comision_vendedor_pct) : current.comision_vendedor_pct,
+    comision_base: body.comision_base || current.comision_base,
+    cuotas_sin_interes:
+      body.cuotas_sin_interes != null ? Number(body.cuotas_sin_interes) : current.cuotas_sin_interes,
+  };
+
+  const res = await query(
+    `UPDATE configuracion_precios
+     SET descuento_contado_pct = $1,
+         recargo_mercadolibre_pct = $2,
+         comision_vendedor_pct = $3,
+         comision_base = $4,
+         cuotas_sin_interes = $5,
+         updated_at = NOW()
+     WHERE id = 1
+     RETURNING *`,
+    [
+      next.descuento_contado_pct,
+      next.recargo_mercadolibre_pct,
+      next.comision_vendedor_pct,
+      next.comision_base,
+      next.cuotas_sin_interes,
+    ]
+  );
+  const updatedCfg = mapConfigRow(res.rows[0]);
+
+  if (body.recalcular_catalogo !== false) {
+    const prodsRes = await query(
+      `SELECT p.id, p.costo_proveedor, p.precio_lista_web, c.recargo_mercadolibre_override
+       FROM productos p
+       LEFT JOIN categorias c ON c.id = p.categoria_id`
+    );
+    for (const row of prodsRes.rows) {
+      const calc = calcularTriplePrecio({
+        costo_proveedor: toNum(row.costo_proveedor),
+        precio_lista_web: toNum(row.precio_lista_web),
+        config: updatedCfg,
+        recargo_meli_override:
+          row.recargo_mercadolibre_override != null ? toNum(row.recargo_mercadolibre_override) : null,
+      });
+      await query(
+        `UPDATE productos
+         SET precio_contado = $1, precio_mercadolibre = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [calc.precio_contado, calc.precio_mercadolibre, row.id]
+      );
+    }
+  }
+
+  return updatedCfg;
+}
+
+// ============================================================================
+// CATEGORÍAS
+// ============================================================================
+export async function getCategorias() {
+  if (!useDb) return memCategorias;
+  const res = await query(
+    'SELECT id, nombre, slug, recargo_mercadolibre_override FROM categorias WHERE activa = TRUE ORDER BY nombre ASC'
+  );
+  return res.rows.map(mapCategoriaRow);
+}
+
+// ============================================================================
+// PRODUCTOS
+// ============================================================================
+export async function getProductos({ q, categoria, destacados } = {}) {
+  if (!useDb) {
+    let list = memProductos.filter((p) => p.activo);
+    if (categoria && categoria !== 'todas') {
+      list = list.filter((p) => p.categoria_slug === categoria || p.categoria_id === categoria);
+    }
+    if (destacados === 'true' || destacados === true) {
+      list = list.filter((p) => p.destacado);
+    }
+    if (q) {
+      const term = String(q).toLowerCase();
+      list = list.filter(
+        (p) =>
+          p.nombre.toLowerCase().includes(term) ||
+          p.marca.toLowerCase().includes(term) ||
+          p.sku.toLowerCase().includes(term)
+      );
+    }
+    return list;
+  }
+
+  const conditions = ['p.activo = TRUE'];
+  const params = [];
+
+  if (categoria && categoria !== 'todas') {
+    params.push(categoria);
+    conditions.push(`(c.slug = $${params.length} OR p.categoria_id::text = $${params.length})`);
+  }
+  if (destacados === 'true' || destacados === true) {
+    conditions.push('p.destacado = TRUE');
+  }
+  if (q) {
+    params.push(`%${String(q).trim()}%`);
+    conditions.push(
+      `(p.nombre ILIKE $${params.length} OR p.marca ILIKE $${params.length} OR p.sku ILIKE $${params.length})`
+    );
+  }
+
+  const res = await query(
+    `SELECT p.*, c.nombre AS categoria_nombre, c.slug AS categoria_slug
+     FROM productos p
+     LEFT JOIN categorias c ON c.id = p.categoria_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY p.created_at DESC`,
+    params
+  );
+  return res.rows.map(mapProductoRow);
+}
+
+export async function getProductoByIdOrSlug(idOrSlug) {
+  if (!useDb) {
+    return memProductos.find((p) => p.id === idOrSlug || p.slug === idOrSlug) || null;
+  }
+
+  const res = await query(
+    `SELECT p.*, c.nombre AS categoria_nombre, c.slug AS categoria_slug
+     FROM productos p
+     LEFT JOIN categorias c ON c.id = p.categoria_id
+     WHERE p.id::text = $1 OR p.slug = $1
+     LIMIT 1`,
+    [String(idOrSlug)]
+  );
+  return res.rows[0] ? mapProductoRow(res.rows[0]) : null;
+}
+
+export async function createProducto(body = {}) {
+  const cfg = await getConfig();
+  const cats = await getCategorias();
+  const cat = cats.find((c) => c.id === body.categoria_id || c.slug === body.categoria_slug) || cats[0];
+  const calc = calcularTriplePrecio({
+    costo_proveedor: body.costo_proveedor,
+    precio_lista_web: body.precio_lista_web,
+    margen_pct: body.margen_pct,
+    config: cfg,
+    recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+  });
+
+  const slugBase = slugify(`${body.nombre}-${body.marca || ''}`);
+  const sku = body.sku || `HH-${Math.floor(1000 + Math.random() * 9000)}`;
+  const imagenUrl =
+    body.imagen_url ||
+    'https://images.unsplash.com/photo-1584568694244-14fbdf83bd30?auto=format&fit=crop&w=900&q=80';
+
+  if (!useDb) {
+    const nuevo = {
+      id: randomUUID(),
+      sku,
+      slug: memProductos.some((p) => p.slug === slugBase) ? `${slugBase}-${Date.now().toString().slice(-4)}` : slugBase,
+      nombre: body.nombre.trim(),
+      marca: (body.marca || 'Huerta Hogar').trim(),
+      categoria_id: cat.id,
+      categoria_nombre: cat.nombre,
+      categoria_slug: cat.slug,
+      descripcion: body.descripcion || 'Electrodoméstico con garantía oficial y envío a todo el país.',
+      imagen_url: imagenUrl,
+      costo_proveedor: roundARS(body.costo_proveedor),
+      stock_actual: Number(body.stock_actual ?? 1),
+      stock_minimo: Number(body.stock_minimo ?? 2),
+      precio_lista_web: calc.precio_lista_web,
+      precio_contado: calc.precio_contado,
+      precio_mercadolibre: calc.precio_mercadolibre,
+      activo: true,
+      destacado: Boolean(body.destacado),
+      is_demo: false,
+      meli_item_id: null,
+      meli_status: 'not_published',
+      meli_permalink: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    memProductos.unshift(nuevo);
+    return nuevo;
+  }
+
+  const slugExists = (await query('SELECT 1 FROM productos WHERE slug = $1 LIMIT 1', [slugBase])).rows.length > 0;
+  const finalSlug = slugExists ? `${slugBase}-${Date.now().toString().slice(-4)}` : slugBase;
+
+  const res = await query(
+    `INSERT INTO productos (
+      sku, slug, nombre, marca, categoria_id, descripcion, imagen_url,
+      costo_proveedor, stock_actual, stock_minimo,
+      precio_lista_web, precio_contado, precio_mercadolibre,
+      activo, destacado, is_demo
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,$14,FALSE)
+    RETURNING *`,
+    [
+      sku,
+      finalSlug,
+      body.nombre.trim(),
+      (body.marca || 'Huerta Hogar').trim(),
+      cat.id,
+      body.descripcion || 'Electrodoméstico con garantía oficial y envío a todo el país.',
+      imagenUrl,
+      roundARS(body.costo_proveedor),
+      Number(body.stock_actual ?? 1),
+      Number(body.stock_minimo ?? 2),
+      calc.precio_lista_web,
+      calc.precio_contado,
+      calc.precio_mercadolibre,
+      Boolean(body.destacado),
+    ]
+  );
+  return mapProductoRow({ ...res.rows[0], categoria_nombre: cat.nombre, categoria_slug: cat.slug });
+}
+
+export async function updateProducto(id, body = {}) {
+  const cfg = await getConfig();
+  const cats = await getCategorias();
+
+  if (!useDb) {
+    const prod = memProductos.find((p) => p.id === id);
+    if (!prod) return null;
+    if (body.nombre != null) prod.nombre = body.nombre;
+    if (body.marca != null) prod.marca = body.marca;
+    if (body.descripcion != null) prod.descripcion = body.descripcion;
+    if (body.imagen_url != null) prod.imagen_url = body.imagen_url;
+    if (body.stock_actual != null) prod.stock_actual = Number(body.stock_actual);
+    if (body.stock_minimo != null) prod.stock_minimo = Number(body.stock_minimo);
+    if (body.costo_proveedor != null) prod.costo_proveedor = roundARS(body.costo_proveedor);
+
+    const cat = cats.find((c) => c.id === (body.categoria_id || prod.categoria_id));
+    if (cat) {
+      prod.categoria_id = cat.id;
+      prod.categoria_nombre = cat.nombre;
+      prod.categoria_slug = cat.slug;
+    }
+
+    const calc = calcularTriplePrecio({
+      costo_proveedor: prod.costo_proveedor,
+      precio_lista_web: body.precio_lista_web ?? prod.precio_lista_web,
+      margen_pct: body.margen_pct,
+      config: cfg,
+      recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+    });
+    prod.precio_lista_web = calc.precio_lista_web;
+    prod.precio_contado = calc.precio_contado;
+    prod.precio_mercadolibre = calc.precio_mercadolibre;
+    prod.updated_at = new Date().toISOString();
+    return prod;
+  }
+
+  const existing = await getProductoByIdOrSlug(id);
+  if (!existing) return null;
+
+  const nombre = body.nombre != null ? body.nombre : existing.nombre;
+  const marca = body.marca != null ? body.marca : existing.marca;
+  const descripcion = body.descripcion != null ? body.descripcion : existing.descripcion;
+  const imagenUrl = body.imagen_url != null ? body.imagen_url : existing.imagen_url;
+  const stockActual = body.stock_actual != null ? Number(body.stock_actual) : existing.stock_actual;
+  const stockMinimo = body.stock_minimo != null ? Number(body.stock_minimo) : existing.stock_minimo;
+  const costoProveedor = body.costo_proveedor != null ? roundARS(body.costo_proveedor) : existing.costo_proveedor;
+  const cat = cats.find((c) => c.id === (body.categoria_id || existing.categoria_id)) || cats[0];
+
+  const calc = calcularTriplePrecio({
+    costo_proveedor: costoProveedor,
+    precio_lista_web: body.precio_lista_web ?? existing.precio_lista_web,
+    margen_pct: body.margen_pct,
+    config: cfg,
+    recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+  });
+
+  const res = await query(
+    `UPDATE productos
+     SET nombre = $1, marca = $2, descripcion = $3, imagen_url = $4,
+         stock_actual = $5, stock_minimo = $6, costo_proveedor = $7,
+         categoria_id = $8, precio_lista_web = $9, precio_contado = $10,
+         precio_mercadolibre = $11, updated_at = NOW()
+     WHERE id::text = $12
+     RETURNING *`,
+    [
+      nombre,
+      marca,
+      descripcion,
+      imagenUrl,
+      stockActual,
+      stockMinimo,
+      costoProveedor,
+      cat.id,
+      calc.precio_lista_web,
+      calc.precio_contado,
+      calc.precio_mercadolibre,
+      String(id),
+    ]
+  );
+  return res.rows[0]
+    ? mapProductoRow({ ...res.rows[0], categoria_nombre: cat.nombre, categoria_slug: cat.slug })
+    : null;
+}
+
+export async function updateProductoMeli(id, { meli_status, meli_item_id, meli_permalink }) {
+  if (!useDb) {
+    const prod = memProductos.find((p) => p.id === id);
+    if (!prod) return null;
+    if (meli_status !== undefined) prod.meli_status = meli_status;
+    if (meli_item_id !== undefined) prod.meli_item_id = meli_item_id;
+    if (meli_permalink !== undefined) prod.meli_permalink = meli_permalink;
+    prod.updated_at = new Date().toISOString();
+    return prod;
+  }
+
+  const res = await query(
+    `UPDATE productos
+     SET meli_status = COALESCE($1, meli_status),
+         meli_item_id = COALESCE($2, meli_item_id),
+         meli_permalink = COALESCE($3, meli_permalink),
+         updated_at = NOW()
+     WHERE id::text = $4
+     RETURNING *`,
+    [meli_status ?? null, meli_item_id ?? null, meli_permalink ?? null, String(id)]
+  );
+  return res.rows[0] ? mapProductoRow(res.rows[0]) : null;
+}
+
+export async function deleteProducto(id) {
+  if (!useDb) {
+    const idx = memProductos.findIndex((p) => p.id === id);
+    if (idx === -1) return false;
+    memProductos[idx].activo = false;
+    return true;
+  }
+  const res = await query('UPDATE productos SET activo = FALSE, updated_at = NOW() WHERE id::text = $1 RETURNING id', [
+    String(id),
+  ]);
+  return res.rows.length > 0;
+}
+
+// ============================================================================
+// STOCK VALORIZADO
+// ============================================================================
+export async function getStockValorizado() {
+  const activos = await getProductos();
+  let unidades_totales = 0;
+  let valor_costo_proveedor = 0;
+  let valor_precio_lista_web = 0;
+  let valor_precio_contado = 0;
+
+  for (const p of activos) {
+    unidades_totales += p.stock_actual;
+    valor_costo_proveedor += p.costo_proveedor * p.stock_actual;
+    valor_precio_lista_web += p.precio_lista_web * p.stock_actual;
+    valor_precio_contado += p.precio_contado * p.stock_actual;
+  }
+
+  const stock_critico = activos
+    .filter((p) => p.stock_actual <= p.stock_minimo)
+    .map((p) => ({
+      id: p.id,
+      sku: p.sku,
+      nombre: p.nombre,
+      marca: p.marca,
+      stock_actual: p.stock_actual,
+      stock_minimo: p.stock_minimo,
+      nivel: p.stock_actual === 0 ? 'agotado' : p.stock_actual < p.stock_minimo ? 'critico' : 'bajo',
+    }));
+
+  return {
+    productos_activos: activos.length,
+    unidades_totales,
+    valor_costo_proveedor: roundARS(valor_costo_proveedor),
+    valor_precio_lista_web: roundARS(valor_precio_lista_web),
+    valor_precio_contado: roundARS(valor_precio_contado),
+    ganancia_potencial_lista: roundARS(valor_precio_lista_web - valor_costo_proveedor),
+    stock_critico,
+  };
+}
+
+// ============================================================================
+// CAJA DIARIA
+// ============================================================================
+export async function getCaja() {
+  const movimientos = !useDb
+    ? [...memCaja].sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
+    : (await query('SELECT * FROM caja_movimientos ORDER BY fecha DESC')).rows.map((m) => ({
+        id: m.id,
+        fecha: m.fecha instanceof Date ? m.fecha.toISOString() : m.fecha,
+        tipo: m.tipo,
+        categoria_movimiento: m.categoria_movimiento,
+        descripcion: m.descripcion,
+        medio_pago: m.medio_pago,
+        canal: m.canal,
+        pedido_id: m.pedido_id,
+        monto: toNum(m.monto),
+        costo_proveedor_snapshot: toNum(m.costo_proveedor_snapshot),
+        ganancia_bruta_snapshot: toNum(m.ganancia_bruta_snapshot),
+      }));
+
+  let total_vendido = 0;
+  let total_gastos = 0;
+  let costo_mercaderia_vendida = 0;
+
+  const por_canal = {
+    web: { ventas: 0, monto: 0 },
+    whatsapp: { ventas: 0, monto: 0 },
+    mercadolibre: { ventas: 0, monto: 0 },
+    local: { ventas: 0, monto: 0 },
+  };
+
+  for (const m of movimientos) {
+    if (m.tipo === 'ingreso') {
+      total_vendido += m.monto;
+      costo_mercaderia_vendida += m.costo_proveedor_snapshot || 0;
+      if (por_canal[m.canal]) {
+        por_canal[m.canal].ventas += 1;
+        por_canal[m.canal].monto += m.monto;
+      }
+    } else {
+      total_gastos += m.monto;
+    }
+  }
+
+  const ganancia_bruta = roundARS(total_vendido - costo_mercaderia_vendida);
+  const ganancia_neta = roundARS(ganancia_bruta - total_gastos);
+  const caja_disponible = roundARS(total_vendido - total_gastos);
+
+  return {
+    resumen: {
+      total_vendido: roundARS(total_vendido),
+      total_gastos: roundARS(total_gastos),
+      costo_mercaderia_vendida: roundARS(costo_mercaderia_vendida),
+      ganancia_bruta,
+      ganancia_neta,
+      caja_disponible,
+    },
+    por_canal,
+    movimientos,
+  };
+}
+
+export async function createGasto({ categoria_movimiento, descripcion, medio_pago, monto }) {
+  if (!useDb) {
+    const nuevo = {
+      id: randomUUID(),
+      fecha: new Date().toISOString(),
+      tipo: 'egreso',
+      categoria_movimiento: categoria_movimiento || 'gasto_operativo',
+      descripcion: descripcion.trim(),
+      medio_pago: medio_pago || 'efectivo',
+      canal: 'local',
+      pedido_id: null,
+      monto: roundARS(monto),
+      costo_proveedor_snapshot: 0,
+      ganancia_bruta_snapshot: 0,
+    };
+    memCaja.push(nuevo);
+    return nuevo;
+  }
+
+  const res = await query(
+    `INSERT INTO caja_movimientos
+      (tipo, categoria_movimiento, descripcion, medio_pago, canal, pedido_id, monto, costo_proveedor_snapshot, ganancia_bruta_snapshot)
+     VALUES ('egreso', $1, $2, $3, 'local', NULL, $4, 0, 0)
+     RETURNING *`,
+    [categoria_movimiento || 'gasto_operativo', descripcion.trim(), medio_pago || 'efectivo', roundARS(monto)]
+  );
+  const m = res.rows[0];
+  return {
+    id: m.id,
+    fecha: m.fecha instanceof Date ? m.fecha.toISOString() : m.fecha,
+    tipo: m.tipo,
+    categoria_movimiento: m.categoria_movimiento,
+    descripcion: m.descripcion,
+    medio_pago: m.medio_pago,
+    canal: m.canal,
+    pedido_id: m.pedido_id,
+    monto: toNum(m.monto),
+    costo_proveedor_snapshot: 0,
+    ganancia_bruta_snapshot: 0,
+  };
+}
+
+// ============================================================================
+// PEDIDOS Y CONTROL DE CALIDAD
+// ============================================================================
+export async function getPedidos() {
+  if (!useDb) return memPedidos;
+
+  const pedsRes = await query('SELECT * FROM pedidos ORDER BY created_at DESC');
+  const itemsRes = await query('SELECT * FROM pedido_items');
+  const qcRes = await query('SELECT * FROM control_calidad');
+
+  const itemsByPedido = new Map();
+  for (const it of itemsRes.rows) {
+    const arr = itemsByPedido.get(it.pedido_id) || [];
+    arr.push({
+      producto_id: it.producto_id,
+      nombre_snapshot: it.nombre_snapshot,
+      cantidad: toNum(it.cantidad, 1),
+      precio_unitario: toNum(it.precio_unitario),
+      costo_proveedor_snapshot: toNum(it.costo_proveedor_snapshot),
+    });
+    itemsByPedido.set(it.pedido_id, arr);
+  }
+
+  const qcByPedido = new Map();
+  for (const qc of qcRes.rows) {
+    qcByPedido.set(qc.pedido_id, {
+      foto_1_url: qc.foto_1_url || '',
+      foto_2_url: qc.foto_2_url || '',
+      embalaje_ok: Boolean(qc.embalaje_ok),
+      accesorios_ok: Boolean(qc.accesorios_ok),
+      encendido_ok: Boolean(qc.encendido_ok),
+      observaciones: qc.observaciones || '',
+    });
+  }
+
+  return pedsRes.rows.map((p) => ({
+    id: p.id,
+    codigo: p.codigo,
+    cliente_nombre: p.cliente_nombre,
+    cliente_telefono: p.cliente_telefono,
+    cliente_cp: p.cliente_cp || '',
+    zona_envio: p.zona_envio,
+    canal: p.canal,
+    medio_pago: p.medio_pago,
+    estado: p.estado,
+    subtotal: toNum(p.subtotal),
+    costo_envio: toNum(p.costo_envio),
+    total: toNum(p.total),
+    vendedor_nombre: p.vendedor_nombre,
+    items: itemsByPedido.get(p.id) || [],
+    control_calidad: qcByPedido.get(p.id) || {
+      foto_1_url: '',
+      foto_2_url: '',
+      embalaje_ok: false,
+      accesorios_ok: false,
+      encendido_ok: false,
+      observaciones: '',
+    },
+    created_at: p.created_at instanceof Date ? p.created_at.toISOString() : p.created_at,
+  }));
+}
+
+export async function createPedido(body = {}) {
+  const prod = await getProductoByIdOrSlug(body.producto_id || body.producto_slug);
+  if (!prod) return null;
+
+  const cantidad = Math.max(1, Number(body.cantidad || 1));
+  const envioInfo = body.cliente_cp ? calcularEnvioCP(body.cliente_cp) : null;
+  const costoEnvio = envioInfo ? envioInfo.costo : 0;
+  const medioPago = body.medio_pago || 'transferencia';
+  const precioUnitario =
+    medioPago === 'transferencia' || medioPago === 'efectivo' ? prod.precio_contado : prod.precio_lista_web;
+  const subtotal = roundARS(precioUnitario * cantidad);
+  const total = roundARS(subtotal + costoEnvio);
+
+  if (!useDb) {
+    const memProd = memProductos.find((p) => p.id === prod.id);
+    if (memProd && memProd.stock_actual >= cantidad) {
+      memProd.stock_actual -= cantidad;
+    }
+    const codigo = `HH-2026-${String(memPedidos.length + 101).padStart(4, '0')}`;
+    const nuevoPedido = {
+      id: randomUUID(),
+      codigo,
+      cliente_nombre: String(body.cliente_nombre || 'Cliente Web / Nora').trim(),
+      cliente_telefono: String(body.cliente_telefono || 'A confirmar por WhatsApp').trim(),
+      cliente_cp: String(body.cliente_cp || ''),
+      zona_envio: envioInfo ? envioInfo.zona : 'A coordinar con Nora',
+      canal: body.canal || 'whatsapp',
+      medio_pago: medioPago,
+      estado: 'pendiente',
+      subtotal,
+      costo_envio: costoEnvio,
+      total,
+      vendedor_nombre: 'Nora (Asistente)',
+      items: [
+        {
+          producto_id: prod.id,
+          nombre_snapshot: prod.nombre,
+          cantidad,
+          precio_unitario: precioUnitario,
+          costo_proveedor_snapshot: prod.costo_proveedor,
+        },
+      ],
+      control_calidad: {
+        foto_1_url: '',
+        foto_2_url: '',
+        embalaje_ok: false,
+        accesorios_ok: false,
+        encendido_ok: false,
+        observaciones: '',
+      },
+      created_at: new Date().toISOString(),
+    };
+    memPedidos.unshift(nuevoPedido);
+    return { pedido: nuevoPedido, producto: prod };
+  }
+
+  if (prod.stock_actual >= cantidad) {
+    await query('UPDATE productos SET stock_actual = stock_actual - $1, updated_at = NOW() WHERE id = $2', [
+      cantidad,
+      prod.id,
+    ]);
+  }
+
+  const countRes = await query('SELECT COUNT(*)::int AS cnt FROM pedidos');
+  const codigo = `HH-2026-${String((countRes.rows[0]?.cnt || 0) + 101).padStart(4, '0')}-${Date.now().toString().slice(-3)}`;
+
+  const pedRes = await query(
+    `INSERT INTO pedidos
+      (codigo, cliente_nombre, cliente_telefono, cliente_cp, zona_envio, canal, medio_pago, estado, subtotal, costo_envio, total, vendedor_nombre)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'pendiente',$8,$9,$10,'Nora (Asistente)')
+     RETURNING *`,
+    [
+      codigo,
+      String(body.cliente_nombre || 'Cliente Web / Nora').trim(),
+      String(body.cliente_telefono || 'A confirmar por WhatsApp').trim(),
+      String(body.cliente_cp || ''),
+      envioInfo ? envioInfo.zona : 'A coordinar con Nora',
+      body.canal || 'whatsapp',
+      medioPago,
+      subtotal,
+      costoEnvio,
+      total,
+    ]
+  );
+  const ped = pedRes.rows[0];
+
+  await query(
+    `INSERT INTO pedido_items (pedido_id, producto_id, nombre_snapshot, cantidad, precio_unitario, costo_proveedor_snapshot)
+     VALUES ($1,$2,$3,$4,$5,$6)`,
+    [ped.id, prod.id, prod.nombre, cantidad, precioUnitario, prod.costo_proveedor]
+  );
+
+  await query('INSERT INTO control_calidad (pedido_id) VALUES ($1) ON CONFLICT (pedido_id) DO NOTHING', [ped.id]);
+
+  return {
+    producto: prod,
+    pedido: {
+      id: ped.id,
+      codigo: ped.codigo,
+      cliente_nombre: ped.cliente_nombre,
+      cliente_telefono: ped.cliente_telefono,
+      cliente_cp: ped.cliente_cp,
+      zona_envio: ped.zona_envio,
+      canal: ped.canal,
+      medio_pago: ped.medio_pago,
+      estado: ped.estado,
+      subtotal: toNum(ped.subtotal),
+      costo_envio: toNum(ped.costo_envio),
+      total: toNum(ped.total),
+      vendedor_nombre: ped.vendedor_nombre,
+      items: [
+        {
+          producto_id: prod.id,
+          nombre_snapshot: prod.nombre,
+          cantidad,
+          precio_unitario: precioUnitario,
+          costo_proveedor_snapshot: prod.costo_proveedor,
+        },
+      ],
+      control_calidad: {
+        foto_1_url: '',
+        foto_2_url: '',
+        embalaje_ok: false,
+        accesorios_ok: false,
+        encendido_ok: false,
+        observaciones: '',
+      },
+      created_at: ped.created_at instanceof Date ? ped.created_at.toISOString() : ped.created_at,
+    },
+  };
+}
+
+export async function updatePedidoCalidad(id, body = {}) {
+  if (!useDb) {
+    const ped = memPedidos.find((p) => p.id === id);
+    if (!ped) return null;
+    ped.control_calidad = {
+      ...ped.control_calidad,
+      foto_1_url: body.foto_1_url ?? ped.control_calidad.foto_1_url,
+      foto_2_url: body.foto_2_url ?? ped.control_calidad.foto_2_url,
+      embalaje_ok: body.embalaje_ok ?? ped.control_calidad.embalaje_ok,
+      accesorios_ok: body.accesorios_ok ?? ped.control_calidad.accesorios_ok,
+      encendido_ok: body.encendido_ok ?? ped.control_calidad.encendido_ok,
+      observaciones: body.observaciones ?? ped.control_calidad.observaciones,
+    };
+    if (body.estado) ped.estado = body.estado;
+    return ped;
+  }
+
+  const pedRes = await query('SELECT * FROM pedidos WHERE id::text = $1 LIMIT 1', [String(id)]);
+  if (pedRes.rows.length === 0) return null;
+
+  await query(
+    `INSERT INTO control_calidad (pedido_id, foto_1_url, foto_2_url, embalaje_ok, accesorios_ok, encendido_ok, observaciones)
+     VALUES ($1, COALESCE($2, ''), COALESCE($3, ''), COALESCE($4, FALSE), COALESCE($5, FALSE), COALESCE($6, FALSE), COALESCE($7, ''))
+     ON CONFLICT (pedido_id) DO UPDATE SET
+       foto_1_url = COALESCE($2, control_calidad.foto_1_url),
+       foto_2_url = COALESCE($3, control_calidad.foto_2_url),
+       embalaje_ok = COALESCE($4, control_calidad.embalaje_ok),
+       accesorios_ok = COALESCE($5, control_calidad.accesorios_ok),
+       encendido_ok = COALESCE($6, control_calidad.encendido_ok),
+       observaciones = COALESCE($7, control_calidad.observaciones)`,
+    [
+      pedRes.rows[0].id,
+      body.foto_1_url ?? null,
+      body.foto_2_url ?? null,
+      body.embalaje_ok ?? null,
+      body.accesorios_ok ?? null,
+      body.encendido_ok ?? null,
+      body.observaciones ?? null,
+    ]
+  );
+
+  if (body.estado) {
+    await query('UPDATE pedidos SET estado = $1, updated_at = NOW() WHERE id = $2', [body.estado, pedRes.rows[0].id]);
+  }
+
+  const all = await getPedidos();
+  return all.find((p) => p.id === pedRes.rows[0].id) || null;
+}
+
+// ============================================================================
+// COMISIONES
+// ============================================================================
+export async function getComisiones() {
+  const cfg = await getConfig();
+  const items = !useDb
+    ? memComisiones
+    : (
+        await query(
+          `SELECT c.*, p.codigo AS codigo_pedido
+           FROM comisiones c
+           LEFT JOIN pedidos p ON p.id = c.pedido_id
+           ORDER BY c.created_at DESC`
+        )
+      ).rows.map((c) => ({
+        id: c.id,
+        vendedor_nombre: c.vendedor_nombre,
+        pedido_id: c.pedido_id,
+        codigo_pedido: c.codigo_pedido || '',
+        base_calculo: toNum(c.base_calculo),
+        porcentaje_aplicado: toNum(c.porcentaje_aplicado),
+        monto_comision: toNum(c.monto_comision),
+        estado: c.estado,
+        liquidado_at: c.liquidado_at instanceof Date ? c.liquidado_at.toISOString() : c.liquidado_at,
+        created_at: c.created_at instanceof Date ? c.created_at.toISOString() : c.created_at,
+      }));
+
+  const acumulado = items.filter((c) => c.estado === 'acumulado').reduce((acc, c) => acc + c.monto_comision, 0);
+  const pendiente = items.filter((c) => c.estado === 'pendiente').reduce((acc, c) => acc + c.monto_comision, 0);
+  const pagado = items.filter((c) => c.estado === 'pagado').reduce((acc, c) => acc + c.monto_comision, 0);
+
+  return {
+    resumen: {
+      acumulado: roundARS(acumulado),
+      pendiente: roundARS(pendiente),
+      pagado: roundARS(pagado),
+      total_a_liquidar: roundARS(acumulado + pendiente),
+      porcentaje_actual: cfg.comision_vendedor_pct,
+      base_actual: cfg.comision_base,
+    },
+    items,
+  };
+}
+
+export async function liquidarComisiones() {
+  const now = new Date().toISOString();
+
+  if (!useDb) {
+    let liquidadas = 0;
+    let monto_total = 0;
+    for (const c of memComisiones) {
+      if (c.estado === 'acumulado' || c.estado === 'pendiente') {
+        c.estado = 'pagado';
+        c.liquidado_at = now;
+        liquidadas += 1;
+        monto_total += c.monto_comision;
+      }
+    }
+    if (monto_total > 0) {
+      memCaja.push({
+        id: randomUUID(),
+        fecha: now,
+        tipo: 'egreso',
+        categoria_movimiento: 'comision_vendedor',
+        descripcion: `Liquidación de comisiones (${liquidadas} ventas)`,
+        medio_pago: 'transferencia',
+        canal: 'local',
+        pedido_id: null,
+        monto: roundARS(monto_total),
+        costo_proveedor_snapshot: 0,
+        ganancia_bruta_snapshot: 0,
+      });
+    }
+    return { ok: true, liquidadas, monto_total: roundARS(monto_total) };
+  }
+
+  const upd = await query(
+    `UPDATE comisiones
+     SET estado = 'pagado', liquidado_at = NOW()
+     WHERE estado IN ('acumulado', 'pendiente')
+     RETURNING monto_comision`
+  );
+  const liquidadas = upd.rows.length;
+  const monto_total = roundARS(upd.rows.reduce((acc, r) => acc + toNum(r.monto_comision), 0));
+
+  if (monto_total > 0) {
+    await query(
+      `INSERT INTO caja_movimientos
+        (tipo, categoria_movimiento, descripcion, medio_pago, canal, pedido_id, monto, costo_proveedor_snapshot, ganancia_bruta_snapshot)
+       VALUES ('egreso', 'comision_vendedor', $1, 'transferencia', 'local', NULL, $2, 0, 0)`,
+      [`Liquidación de comisiones (${liquidadas} ventas)`, monto_total]
+    );
+  }
+
+  return { ok: true, liquidadas, monto_total };
+}
+
+// ============================================================================
+// DEMO SUMMARY & PURGE
+// ============================================================================
+export async function getDemoSummary() {
+  if (!useDb) {
+    const demoProductos = memProductos.filter((p) => p.activo && p.is_demo).length;
+    const demoPedidos = memPedidos.filter((p) => p.id.startsWith('ped-10')).length;
+    const demoCaja = memCaja.filter((m) => m.id.startsWith('mov-')).length;
+    const demoComisiones = memComisiones.filter((c) => c.id.startsWith('com-')).length;
+    return {
+      productos_demo: demoProductos,
+      pedidos_demo: demoPedidos,
+      caja_demo: demoCaja,
+      comisiones_demo: demoComisiones,
+      total_demo: demoProductos + demoPedidos + demoCaja + demoComisiones,
+    };
+  }
+
+  const demoProductos = (await query('SELECT COUNT(*)::int AS cnt FROM productos WHERE activo = TRUE AND is_demo = TRUE'))
+    .rows[0]?.cnt || 0;
+  let demoPedidos = 0;
+  let demoCaja = 0;
+  let demoComisiones = 0;
+  try {
+    demoPedidos = (await query('SELECT COUNT(*)::int AS cnt FROM pedidos WHERE is_demo = TRUE')).rows[0]?.cnt || 0;
+    demoCaja = (await query('SELECT COUNT(*)::int AS cnt FROM caja_movimientos WHERE is_demo = TRUE')).rows[0]?.cnt || 0;
+    demoComisiones = (await query('SELECT COUNT(*)::int AS cnt FROM comisiones WHERE is_demo = TRUE')).rows[0]?.cnt || 0;
+  } catch {
+    // Si todavía no se aplicó schema_patch.sql, solo cuenta productos_demo
+  }
+
+  return {
+    productos_demo: demoProductos,
+    pedidos_demo: demoPedidos,
+    caja_demo: demoCaja,
+    comisiones_demo: demoComisiones,
+    total_demo: demoProductos + demoPedidos + demoCaja + demoComisiones,
+  };
+}
+
+export async function purgeDemo() {
+  if (!useDb) {
+    let deletedProductos = 0;
+    for (let i = memProductos.length - 1; i >= 0; i--) {
+      if (memProductos[i].is_demo) {
+        memProductos.splice(i, 1);
+        deletedProductos++;
+      }
+    }
+    let deletedPedidos = 0;
+    for (let i = memPedidos.length - 1; i >= 0; i--) {
+      if (memPedidos[i].id.startsWith('ped-10')) {
+        memPedidos.splice(i, 1);
+        deletedPedidos++;
+      }
+    }
+    let deletedCaja = 0;
+    for (let i = memCaja.length - 1; i >= 0; i--) {
+      if (memCaja[i].id.startsWith('mov-')) {
+        memCaja.splice(i, 1);
+        deletedCaja++;
+      }
+    }
+    let deletedComisiones = 0;
+    for (let i = memComisiones.length - 1; i >= 0; i--) {
+      if (memComisiones[i].id.startsWith('com-')) {
+        memComisiones.splice(i, 1);
+        deletedComisiones++;
+      }
+    }
+    return {
+      ok: true,
+      deleted: {
+        productos: deletedProductos,
+        pedidos: deletedPedidos,
+        caja_movimientos: deletedCaja,
+        comisiones: deletedComisiones,
+      },
+    };
+  }
+
+  let deletedComisiones = 0;
+  let deletedCaja = 0;
+  let deletedPedidos = 0;
+  try {
+    deletedComisiones = (await query('DELETE FROM comisiones WHERE is_demo = TRUE RETURNING id')).rows.length;
+    deletedCaja = (await query('DELETE FROM caja_movimientos WHERE is_demo = TRUE RETURNING id')).rows.length;
+    deletedPedidos = (await query('DELETE FROM pedidos WHERE is_demo = TRUE RETURNING id')).rows.length;
+  } catch {
+    // Si todavía no se aplicó schema_patch.sql
+  }
+  const deletedProductos = (await query('DELETE FROM productos WHERE is_demo = TRUE RETURNING id')).rows.length;
+
+  return {
+    ok: true,
+    deleted: {
+      productos: deletedProductos,
+      pedidos: deletedPedidos,
+      caja_movimientos: deletedCaja,
+      comisiones: deletedComisiones,
+    },
+  };
+}

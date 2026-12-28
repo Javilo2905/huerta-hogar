@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Next.js / builds
+.next/
+**/.next/
+out/
+dist/
+build/
+.turbo/
+.vercel/
+
+# Environment variables (nunca subir secretos)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Logs & OS temp files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,45 @@
+/* ==========================================================================
+   Huerta Hogar — Brand Design Tokens
+   Retail profesional de electrodomésticos y línea blanca (Argentina)
+   ========================================================================== */
+
+:root {
+  /* Paleta Principal */
+  --hh-primary: #0B1F3A;          /* Azul Marino Profundo: headers, nav, títulos */
+  --hh-primary-hover: #132F57;    /* Azul Marino interactivo */
+  --hh-primary-soft: #E8EEF5;     /* Tinte suave para badges y fondos */
+
+  /* Color de Acento / Conversión */
+  --hh-accent: #FF6B00;           /* Naranja Vibrante: CTAs, descuentos, cuotas */
+  --hh-accent-hover: #E55D00;     /* Naranja interactivo */
+  --hh-accent-soft: #FFF1E6;      /* Fondo suave de etiquetas naranja */
+
+  /* Superficies y Fondos */
+  --hh-bg: #F7F8FA;               /* Blanco Hueso / Gris muy suave */
+  --hh-surface: #FFFFFF;          /* Blanco Puro para tarjetas */
+  --hh-border: #E2E8F0;           /* Bordes sutiles */
+
+  /* Tipografía y Textos */
+  --hh-text: #0F172A;             /* Texto Principal */
+  --hh-text-muted: #475569;       /* Texto Secundario */
+  --hh-text-subtle: #64748B;      /* Metadatos y ayudas */
+
+  /* Estados Operativos */
+  --hh-success: #059669;          /* Contado / Control OK / Pagado */
+  --hh-success-soft: #ECFDF5;
+  --hh-warning: #D97706;          /* Stock bajo / Pendiente */
+  --hh-warning-soft: #FFFBEB;
+  --hh-danger: #DC2626;           /* Stock crítico / Egreso */
+  --hh-danger-soft: #FEF2F2;
+
+  /* Tipografías */
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+
+  /* Radios y Sombras */
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --shadow-card: 0 1px 3px 0 rgba(11, 31, 58, 0.06), 0 1px 2px -1px rgba(11, 31, 58, 0.04);
+  --shadow-elevated: 0 10px 25px -5px rgba(11, 31, 58, 0.08), 0 4px 10px -4px rgba(11, 31, 58, 0.04);
+}
