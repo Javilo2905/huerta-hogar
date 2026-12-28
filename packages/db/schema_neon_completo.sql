@@ -144,6 +144,9 @@ CREATE TABLE IF NOT EXISTS comisiones (
 -- ============================================================================
 -- PATCH IDEMPOTENTE (para bases ya creadas previamente)
 -- ============================================================================
+ALTER TABLE IF EXISTS productos
+  ADD COLUMN IF NOT EXISTS sku_origen TEXT;
+
 ALTER TABLE IF EXISTS pedidos
   ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
 

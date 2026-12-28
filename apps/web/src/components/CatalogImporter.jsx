@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Upload, Download, PlusCircle, CheckCircle2, AlertTriangle, FileSpreadsheet } from 'lucide-react';
 import { apiFetch, formatARS } from '../lib/api';
 
@@ -22,6 +22,25 @@ const CSV_TEMPLATE =
   'HH-HEL-101;Heladera No Frost 360L Inox;Heladeras y Freezers;Whirlpool;$ 1.150.000,00;$ 1.035.000,00;4;;Tecnologia No Frost eficiencia A+\n' +
   'HH-LAV-102;Lavarropas 8 Kg Inverter;Lavarropas y Secarropas;Drean;820000;738000;3;;Motor Inverter silencioso 1200 RPM\n';
 
+function cleanSegment(text, maxLen) {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '')
+    .toUpperCase()
+    .slice(0, maxLen);
+}
+
+/**
+ * Genera código interno de Huerta Hogar: TIPO-MARCA-MODELO
+ */
+function generateInternalSku(categoria, marca, nombre) {
+  const tipo = cleanSegment(categoria || 'GEN', 3) || 'GEN';
+  const mrc = cleanSegment(marca || 'HH', 4) || 'HH';
+  const mod = cleanSegment(nombre || 'PROD', 8) || 'PROD';
+  return `${tipo}-${mrc}-${mod}`;
+}
+
 /**
  * Parsea precios en formato argentino ("$ 846.000,00", "846.000", "846000", "846000.50")
  */
@@ -31,14 +50,11 @@ function parsePrecioAR(raw) {
   if (!str) return NaN;
   str = str.replace(/\$/g, '').replace(/\s+/g, '');
 
-  // Si tiene punto y coma: formato AR (1.234.567,89)
   if (str.includes('.') && str.includes(',')) {
     str = str.replace(/\./g, '').replace(',', '.');
   } else if (str.includes(',')) {
-    // Solo coma: decimal argentino (846000,50)
     str = str.replace(',', '.');
   } else if (/^\d{1,3}(\.\d{3})+$/.test(str)) {
-    // Solo puntos de miles (846.000 o 1.150.000)
     str = str.replace(/\./g, '');
   }
 
@@ -95,7 +111,8 @@ function parseCsvText(text) {
 }
 
 export default function CatalogImporter({ existingProducts = [], categorias = [], onImported }) {
-  const [previewRows, setPreviewRows] = useState([]);
+  const [rawParsedRows, setRawParsedRows] = useState([]);
+  const [csvSkuPolicy, setCsvSkuPolicy] = useState(''); // '' | 'keep' | 'internal'
   const [fileName, setFileName] = useState('');
   const [importing, setImporting] = useState(false);
   const [resultMsg, setResultMsg] = useState('');
@@ -104,6 +121,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
   // Formulario simple "+ Nuevo producto"
   const [showManual, setShowManual] = useState(false);
   const [savingManual, setSavingManual] = useState(false);
+  const [manualSkuPolicy, setManualSkuPolicy] = useState(''); // '' | 'keep' | 'internal'
   const [manualForm, setManualForm] = useState({
     sku: '',
     nombre: '',
@@ -116,7 +134,79 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
     descripcion: '',
   });
 
-  const existingSkuSet = new Set(existingProducts.map((p) => String(p.sku || '').trim().toLowerCase()));
+  const existingSkuSet = useMemo(
+    () => new Set(existingProducts.map((p) => String(p.sku || '').trim().toLowerCase())),
+    [existingProducts]
+  );
+
+  const csvHasSupplierSku = useMemo(
+    () => rawParsedRows.some((r) => String(r.raw.sku || '').trim().length > 0),
+    [rawParsedRows]
+  );
+
+  // Evaluar vista previa aplicando el criterio de SKU elegido + detección de colisiones
+  const { previewRows, collisions } = useMemo(() => {
+    if (rawParsedRows.length === 0) return { previewRows: [], collisions: [] };
+
+    const effectivePolicy = csvHasSupplierSku ? csvSkuPolicy : 'internal';
+    const evaluated = rawParsedRows.map(({ lineNumber, raw }) => {
+      const skuOrigen = String(raw.sku || '').trim();
+      const nombre = String(raw.nombre || '').trim();
+      const categoria = String(raw.categoria || '').trim();
+      const marca = String(raw.marca || 'Huerta Hogar').trim();
+      const precioLista = parsePrecioAR(raw.precio_lista);
+      const precioContadoRaw = String(raw.precio_contado || '').trim();
+      const precioContado = precioContadoRaw ? parsePrecioAR(precioContadoRaw) : null;
+      const stockRaw = String(raw.stock ?? '').trim();
+      const stock = stockRaw === '' ? 0 : Number(stockRaw.replace(/\D/g, ''));
+
+      const internalSku = generateInternalSku(categoria, marca, nombre);
+      const finalSku = skuOrigen
+        ? effectivePolicy === 'internal'
+          ? internalSku
+          : skuOrigen
+        : internalSku;
+
+      const rowErrors = [];
+      if (!nombre) rowErrors.push('Falta nombre');
+      if (!Number.isFinite(precioLista) || precioLista <= 0) rowErrors.push('precio_lista inválido');
+      if (precioContadoRaw && (!Number.isFinite(precioContado) || precioContado <= 0)) {
+        rowErrors.push('precio_contado inválido');
+      }
+      if (!Number.isFinite(stock) || stock < 0) rowErrors.push('stock inválido');
+
+      const exists = finalSku && existingSkuSet.has(finalSku.toLowerCase());
+      return {
+        lineNumber,
+        sku: finalSku,
+        sku_origen: skuOrigen || null,
+        nombre,
+        categoria,
+        marca,
+        precio_lista: precioLista,
+        precio_contado: precioContado,
+        stock: Number.isFinite(stock) ? stock : 0,
+        imagen_url: String(raw.imagen_url || '').trim(),
+        descripcion: String(raw.descripcion || '').trim(),
+        status: rowErrors.length > 0 ? 'error' : exists ? 'update' : 'create',
+        errors: rowErrors,
+      };
+    });
+
+    // Detectar colisiones de SKU final dentro de la misma planilla
+    const counts = new Map();
+    for (const r of evaluated) {
+      if (r.status === 'error' || !r.sku) continue;
+      const k = r.sku.toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const foundCollisions = [];
+    for (const [k, cnt] of counts.entries()) {
+      if (cnt > 1) foundCollisions.push({ sku: k.toUpperCase(), count: cnt });
+    }
+
+    return { previewRows: evaluated, collisions: foundCollisions };
+  }, [rawParsedRows, csvHasSupplierSku, csvSkuPolicy, existingSkuSet]);
 
   function handleDownloadTemplate() {
     const blob = new Blob(['\uFEFF' + CSV_TEMPLATE], { type: 'text/csv;charset=utf-8;' });
@@ -134,6 +224,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
     setFileName(file.name);
     setResultMsg('');
     setErrorMsg('');
+    setCsvSkuPolicy('');
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -141,46 +232,10 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
       const parsed = parseCsvText(text);
       if (parsed.length === 0) {
         setErrorMsg('El archivo no tiene filas válidas o está vacío.');
-        setPreviewRows([]);
+        setRawParsedRows([]);
         return;
       }
-
-      const evaluated = parsed.map(({ lineNumber, raw }) => {
-        const sku = String(raw.sku || '').trim();
-        const nombre = String(raw.nombre || '').trim();
-        const precioLista = parsePrecioAR(raw.precio_lista);
-        const precioContadoRaw = String(raw.precio_contado || '').trim();
-        const precioContado = precioContadoRaw ? parsePrecioAR(precioContadoRaw) : null;
-        const stockRaw = String(raw.stock ?? '').trim();
-        const stock = stockRaw === '' ? 0 : Number(stockRaw.replace(/\D/g, ''));
-
-        const rowErrors = [];
-        if (!sku) rowErrors.push('Falta SKU');
-        if (!nombre) rowErrors.push('Falta nombre');
-        if (!Number.isFinite(precioLista) || precioLista <= 0) rowErrors.push('precio_lista inválido');
-        if (precioContadoRaw && (!Number.isFinite(precioContado) || precioContado <= 0)) {
-          rowErrors.push('precio_contado inválido');
-        }
-        if (!Number.isFinite(stock) || stock < 0) rowErrors.push('stock inválido');
-
-        const exists = sku && existingSkuSet.has(sku.toLowerCase());
-        return {
-          lineNumber,
-          sku,
-          nombre,
-          categoria: String(raw.categoria || '').trim(),
-          marca: String(raw.marca || 'Huerta Hogar').trim(),
-          precio_lista: precioLista,
-          precio_contado: precioContado,
-          stock: Number.isFinite(stock) ? stock : 0,
-          imagen_url: String(raw.imagen_url || '').trim(),
-          descripcion: String(raw.descripcion || '').trim(),
-          status: rowErrors.length > 0 ? 'error' : exists ? 'update' : 'create',
-          errors: rowErrors,
-        };
-      });
-
-      setPreviewRows(evaluated);
+      setRawParsedRows(parsed);
     };
     reader.readAsText(file, 'utf-8');
   }
@@ -189,9 +244,10 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
   const createCount = previewRows.filter((r) => r.status === 'create').length;
   const updateCount = previewRows.filter((r) => r.status === 'update').length;
   const errorCount = previewRows.filter((r) => r.status === 'error').length;
+  const needsCsvPolicyChoice = csvHasSupplierSku && !csvSkuPolicy;
 
   async function handleConfirmImport() {
-    if (validRows.length === 0) return;
+    if (validRows.length === 0 || needsCsvPolicyChoice) return;
     setImporting(true);
     setErrorMsg('');
     setResultMsg('');
@@ -201,6 +257,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
         body: JSON.stringify({
           items: validRows.map((r) => ({
             sku: r.sku,
+            sku_origen: r.sku_origen,
             nombre: r.nombre,
             categoria: r.categoria,
             marca: r.marca,
@@ -217,7 +274,8 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
           res.errors?.length ? `, ${res.errors.length} con error` : ''
         }. Los productos existentes que no estaban en la planilla se mantuvieron intactos.`
       );
-      setPreviewRows([]);
+      setRawParsedRows([]);
+      setCsvSkuPolicy('');
       setFileName('');
       onImported?.();
     } catch (err) {
@@ -227,8 +285,21 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
     }
   }
 
+  const manualHasSupplierSku = manualForm.sku.trim().length > 0;
+  const manualSelectedCat = categorias.find((c) => c.id === manualForm.categoria_id) || categorias[0];
+  const manualAutoSku = generateInternalSku(
+    manualSelectedCat?.slug || manualSelectedCat?.nombre || 'GEN',
+    manualForm.marca || 'HH',
+    manualForm.nombre || 'PROD'
+  );
+  const needsManualPolicyChoice = manualHasSupplierSku && !manualSkuPolicy;
+
   async function handleCreateManual(e) {
     e.preventDefault();
+    if (needsManualPolicyChoice) {
+      setErrorMsg('Elegí si querés conservar el código de origen del proveedor o generar un código interno.');
+      return;
+    }
     setSavingManual(true);
     setErrorMsg('');
     setResultMsg('');
@@ -242,10 +313,18 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
         throw new Error('Ingresá un precio de lista válido.');
       }
 
+      const skuOrigen = manualForm.sku.trim() || null;
+      const finalSku = skuOrigen
+        ? manualSkuPolicy === 'internal'
+          ? manualAutoSku
+          : skuOrigen
+        : manualAutoSku;
+
       await apiFetch('/api/productos', {
         method: 'POST',
         body: JSON.stringify({
-          sku: manualForm.sku.trim() || undefined,
+          sku: finalSku,
+          sku_origen: skuOrigen,
           nombre: manualForm.nombre.trim(),
           marca: manualForm.marca.trim() || 'Huerta Hogar',
           categoria_id: manualForm.categoria_id || categorias[0]?.id,
@@ -257,7 +336,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
         }),
       });
 
-      setResultMsg(`Producto "${manualForm.nombre.trim()}" agregado al catálogo.`);
+      setResultMsg(`Producto "${manualForm.nombre.trim()}" agregado al catálogo (SKU: ${finalSku}).`);
       setManualForm({
         sku: '',
         nombre: '',
@@ -269,6 +348,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
         imagen_url: '',
         descripcion: '',
       });
+      setManualSkuPolicy('');
       setShowManual(false);
       onImported?.();
     } catch (err) {
@@ -334,9 +414,12 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               type="text"
-              placeholder="SKU (ej. HH-HEL-200)"
+              placeholder="Código de origen / SKU (opcional)"
               value={manualForm.sku}
-              onChange={(e) => setManualForm({ ...manualForm, sku: e.target.value })}
+              onChange={(e) => {
+                setManualForm({ ...manualForm, sku: e.target.value });
+                if (!e.target.value.trim()) setManualSkuPolicy('');
+              }}
               className="px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm"
             />
             <input
@@ -382,6 +465,47 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
               className="px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm"
             />
           </div>
+
+          {/* Selector obligatorio si el producto trae código de origen */}
+          {manualHasSupplierSku ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+              <div className="text-xs font-bold text-[#0B1F3A]">
+                Detectamos código de origen del proveedor ({manualForm.sku.trim()}). Elegí cómo codificar el SKU principal:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-[#E2E8F0] cursor-pointer text-xs">
+                  <input
+                    type="radio"
+                    name="manualSkuPolicy"
+                    checked={manualSkuPolicy === 'keep'}
+                    onChange={() => setManualSkuPolicy('keep')}
+                  />
+                  <span>
+                    <strong>Conservar código de origen del proveedor</strong> ({manualForm.sku.trim()})
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-[#E2E8F0] cursor-pointer text-xs">
+                  <input
+                    type="radio"
+                    name="manualSkuPolicy"
+                    checked={manualSkuPolicy === 'internal'}
+                    onChange={() => setManualSkuPolicy('internal')}
+                  />
+                  <span>
+                    <strong>Generar código interno Huerta Hogar</strong> ({manualAutoSku})
+                  </span>
+                </label>
+              </div>
+              <div className="text-[11px] text-[#475569]">
+                En ambos casos se conserva el código original en <code>sku_origen</code> para trazabilidad.
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11px] text-[#475569]">
+              Sin código de origen: se generará automáticamente el SKU interno <strong>{manualAutoSku}</strong>.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input
               type="url"
@@ -401,7 +525,7 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={savingManual}
+              disabled={savingManual || needsManualPolicyChoice}
               className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] disabled:bg-slate-300 text-white font-bold text-xs"
             >
               {savingManual ? 'Guardando...' : 'Guardar producto'}
@@ -425,6 +549,52 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
       {/* Vista previa obligatoria antes de guardar */}
       {previewRows.length > 0 && (
         <div className="space-y-3">
+          {/* Selector obligatorio cuando la planilla trae códigos de origen */}
+          {csvHasSupplierSku && (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+              <div className="text-xs font-bold text-[#0B1F3A]">
+                La planilla contiene códigos de origen del proveedor. Elegí qué criterio aplicar antes de importar:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-[#E2E8F0] cursor-pointer text-xs">
+                  <input
+                    type="radio"
+                    name="csvSkuPolicy"
+                    checked={csvSkuPolicy === 'keep'}
+                    onChange={() => setCsvSkuPolicy('keep')}
+                  />
+                  <span>
+                    <strong>Conservar código de origen del proveedor</strong> (usa el SKU del archivo)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white border border-[#E2E8F0] cursor-pointer text-xs">
+                  <input
+                    type="radio"
+                    name="csvSkuPolicy"
+                    checked={csvSkuPolicy === 'internal'}
+                    onChange={() => setCsvSkuPolicy('internal')}
+                  />
+                  <span>
+                    <strong>Generar código interno de Huerta Hogar</strong> (TIPO-MARCA-MODELO)
+                  </span>
+                </label>
+              </div>
+              <div className="text-[11px] text-[#475569]">
+                El código original del proveedor siempre queda guardado en <code>sku_origen</code> para trazabilidad.
+              </div>
+            </div>
+          )}
+
+          {collisions.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>
+                Advertencia de colisión: hay SKUs repetidos en esta planilla (
+                {collisions.map((c) => `${c.sku} ×${c.count}`).join(', ')}). Revisá el criterio elegido antes de confirmar.
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
               <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700">
@@ -444,7 +614,8 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
               <button
                 type="button"
                 onClick={() => {
-                  setPreviewRows([]);
+                  setRawParsedRows([]);
+                  setCsvSkuPolicy('');
                   setFileName('');
                 }}
                 className="px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs font-bold text-[#475569]"
@@ -453,11 +624,15 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
               </button>
               <button
                 type="button"
-                disabled={validRows.length === 0 || importing}
+                disabled={validRows.length === 0 || importing || needsCsvPolicyChoice}
                 onClick={handleConfirmImport}
                 className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] disabled:bg-slate-300 text-white text-xs font-bold"
               >
-                {importing ? 'Importando...' : `Confirmar e importar ${validRows.length} producto(s)`}
+                {importing
+                  ? 'Importando...'
+                  : needsCsvPolicyChoice
+                  ? 'Elegí un criterio de SKU para continuar'
+                  : `Confirmar e importar ${validRows.length} producto(s)`}
               </button>
             </div>
           </div>
@@ -468,7 +643,8 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
                 <tr>
                   <th className="px-3 py-2">Fila</th>
                   <th className="px-3 py-2">Acción</th>
-                  <th className="px-3 py-2">SKU</th>
+                  <th className="px-3 py-2">SKU final</th>
+                  <th className="px-3 py-2">SKU origen</th>
                   <th className="px-3 py-2">Nombre</th>
                   <th className="px-3 py-2">Precio Lista</th>
                   <th className="px-3 py-2">Stock</th>
@@ -485,7 +661,8 @@ export default function CatalogImporter({ existingProducts = [], categorias = []
                         <span className="text-red-700">ERROR: {row.errors.join(', ')}</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-mono">{row.sku || '—'}</td>
+                    <td className="px-3 py-2 font-mono font-bold text-[#0B1F3A]">{row.sku || '—'}</td>
+                    <td className="px-3 py-2 font-mono text-[#64748B]">{row.sku_origen || '—'}</td>
                     <td className="px-3 py-2">{row.nombre || '—'}</td>
                     <td className="px-3 py-2">
                       {Number.isFinite(row.precio_lista) ? formatARS(row.precio_lista) : 'Inválido'}

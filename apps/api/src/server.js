@@ -294,6 +294,9 @@ app.post('/api/products/import', { preHandler: requireGerente }, async (req, rep
   return repo.importProductos(items);
 });
 
+// Auditoría de catálogo (Alertas de Nora)
+app.get('/api/products/audit', { preHandler: requireStaff }, async () => repo.auditProductos());
+
 // Categorías
 app.get('/api/categorias', async () => repo.getCategorias());
 

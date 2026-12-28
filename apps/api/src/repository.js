@@ -90,6 +90,7 @@ function mapProductoRow(row) {
   return {
     id: row.id,
     sku: row.sku,
+    sku_origen: row.sku_origen || null,
     slug: row.slug,
     nombre: row.nombre,
     marca: row.marca,
@@ -139,6 +140,9 @@ export async function initStorage(logger) {
 
 async function ensureSeedIfEmpty(logger) {
   try {
+    // Asegurar columna sku_origen en productos para trazabilidad de proveedor
+    await query('ALTER TABLE IF EXISTS productos ADD COLUMN IF NOT EXISTS sku_origen TEXT');
+
     // Asegurar tabla operadores y seed inicial usuario1 / 1111 (gerente)
     await query(`
       CREATE TABLE IF NOT EXISTS operadores (
@@ -448,7 +452,12 @@ export async function createProducto(body = {}) {
   });
 
   const slugBase = slugify(`${body.nombre}-${body.marca || ''}`);
-  const sku = body.sku || `HH-${Math.floor(1000 + Math.random() * 9000)}`;
+  const tipoSeg = slugify(cat?.slug || cat?.nombre || 'GEN').replace(/-/g, '').slice(0, 3).toUpperCase() || 'GEN';
+  const marcaSeg = slugify(body.marca || 'HH').replace(/-/g, '').slice(0, 4).toUpperCase() || 'HH';
+  const modeloSeg = slugify(body.nombre || 'PROD').replace(/-/g, '').slice(0, 8).toUpperCase() || 'PROD';
+  const autoSku = `${tipoSeg}-${marcaSeg}-${modeloSeg}`;
+  const sku = String(body.sku || '').trim() || autoSku;
+  const skuOrigen = String(body.sku_origen || body.codigo_proveedor || '').trim() || null;
   const imagenUrl =
     body.imagen_url ||
     'https://images.unsplash.com/photo-1584568694244-14fbdf83bd30?auto=format&fit=crop&w=900&q=80';
@@ -457,6 +466,7 @@ export async function createProducto(body = {}) {
     const nuevo = {
       id: randomUUID(),
       sku,
+      sku_origen: skuOrigen,
       slug: memProductos.some((p) => p.slug === slugBase) ? `${slugBase}-${Date.now().toString().slice(-4)}` : slugBase,
       nombre: body.nombre.trim(),
       marca: (body.marca || 'Huerta Hogar').trim(),
@@ -489,14 +499,15 @@ export async function createProducto(body = {}) {
 
   const res = await query(
     `INSERT INTO productos (
-      sku, slug, nombre, marca, categoria_id, descripcion, imagen_url,
+      sku, sku_origen, slug, nombre, marca, categoria_id, descripcion, imagen_url,
       costo_proveedor, stock_actual, stock_minimo,
       precio_lista_web, precio_contado, precio_mercadolibre,
       activo, destacado, is_demo
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE,$14,FALSE)
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,FALSE)
     RETURNING *`,
     [
       sku,
+      skuOrigen,
       finalSlug,
       body.nombre.trim(),
       (body.marca || 'Huerta Hogar').trim(),
@@ -1350,6 +1361,7 @@ export async function importProductos(items = []) {
       row.precio_contado != null && Number(row.precio_contado) > 0
         ? roundARS(row.precio_contado)
         : calc.precio_contado;
+    const skuOrigen = String(row.sku_origen || row.codigo_proveedor || '').trim() || null;
     const imagenUrl = String(row.imagen_url || '').trim();
     const descripcion = String(row.descripcion || '').trim();
 
@@ -1366,6 +1378,7 @@ export async function importProductos(items = []) {
           existing.precio_contado = precioContado;
           existing.precio_mercadolibre = calc.precio_mercadolibre;
           existing.stock_actual = stock;
+          if (skuOrigen) existing.sku_origen = skuOrigen;
           if (imagenUrl) existing.imagen_url = imagenUrl;
           if (descripcion) existing.descripcion = descripcion;
           existing.activo = true;
@@ -1380,6 +1393,7 @@ export async function importProductos(items = []) {
           memProductos.unshift({
             id: randomUUID(),
             sku,
+            sku_origen: skuOrigen,
             slug,
             nombre,
             marca,
@@ -1410,7 +1424,7 @@ export async function importProductos(items = []) {
         continue;
       }
 
-      const existingRes = await query('SELECT id, imagen_url, descripcion FROM productos WHERE LOWER(sku) = LOWER($1) LIMIT 1', [
+      const existingRes = await query('SELECT id, sku_origen, imagen_url, descripcion FROM productos WHERE LOWER(sku) = LOWER($1) LIMIT 1', [
         sku,
       ]);
       if (existingRes.rows.length > 0) {
@@ -1424,12 +1438,13 @@ export async function importProductos(items = []) {
                precio_contado = $5,
                precio_mercadolibre = $6,
                stock_actual = $7,
-               imagen_url = $8,
-               descripcion = $9,
+               sku_origen = $8,
+               imagen_url = $9,
+               descripcion = $10,
                activo = TRUE,
                is_demo = FALSE,
                updated_at = NOW()
-           WHERE id = $10`,
+           WHERE id = $11`,
           [
             nombre,
             marca,
@@ -1438,6 +1453,7 @@ export async function importProductos(items = []) {
             precioContado,
             calc.precio_mercadolibre,
             stock,
+            skuOrigen || ex.sku_origen,
             imagenUrl || ex.imagen_url,
             descripcion || ex.descripcion,
             ex.id,
@@ -1450,13 +1466,14 @@ export async function importProductos(items = []) {
         const finalSlug = slugCheck.rows.length > 0 ? `${slugBase}-${Date.now().toString().slice(-4)}-${i}` : slugBase;
         await query(
           `INSERT INTO productos (
-            sku, slug, nombre, marca, categoria_id, descripcion, imagen_url,
+            sku, sku_origen, slug, nombre, marca, categoria_id, descripcion, imagen_url,
             costo_proveedor, stock_actual, stock_minimo,
             precio_lista_web, precio_contado, precio_mercadolibre,
             activo, destacado, is_demo
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,2,$10,$11,$12,TRUE,FALSE,FALSE)`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,2,$11,$12,$13,TRUE,FALSE,FALSE)`,
           [
             sku,
+            skuOrigen,
             finalSlug,
             nombre,
             marca,
@@ -1478,6 +1495,59 @@ export async function importProductos(items = []) {
   }
 
   return { ok: true, created, updated, errors };
+}
+
+// ============================================================================
+// AUDITORÍA DE CATÁLOGO PARA NORA (GET /api/products/audit)
+// No marca como error el formato de SKU de origen; solo alerta duplicados reales,
+// precios ilógicos o datos incompletos.
+// ============================================================================
+export async function auditProductos() {
+  const activos = await getProductos();
+  const skuCounts = new Map();
+  for (const p of activos) {
+    const key = String(p.sku || '').trim().toLowerCase();
+    skuCounts.set(key, (skuCounts.get(key) || 0) + 1);
+  }
+
+  const alerts = [];
+  for (const p of activos) {
+    const key = String(p.sku || '').trim().toLowerCase();
+    const issues = [];
+
+    if (!key) {
+      issues.push('Sin SKU asignado');
+    } else if ((skuCounts.get(key) || 0) > 1) {
+      issues.push(`SKU duplicado (${p.sku})`);
+    }
+
+    if (!p.nombre || !p.nombre.trim()) issues.push('Falta nombre');
+    if (!p.marca || !p.marca.trim()) issues.push('Falta marca');
+    if (!p.imagen_url || !p.imagen_url.trim()) issues.push('Falta imagen');
+    if (p.precio_lista_web <= 0 || p.precio_contado <= 0) {
+      issues.push('Precio en cero o negativo');
+    } else if (p.precio_contado > p.precio_lista_web) {
+      issues.push('Precio contado mayor al precio lista');
+    } else if (p.costo_proveedor > 0 && p.precio_lista_web < p.costo_proveedor) {
+      issues.push('Precio lista menor al costo proveedor');
+    }
+
+    if (issues.length > 0) {
+      alerts.push({
+        id: p.id,
+        sku: p.sku,
+        sku_origen: p.sku_origen || null,
+        nombre: p.nombre,
+        issues,
+      });
+    }
+  }
+
+  return {
+    total_activos: activos.length,
+    total_alertas: alerts.length,
+    alerts,
+  };
 }
 
 // ============================================================================
