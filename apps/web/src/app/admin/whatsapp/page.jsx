@@ -9,6 +9,9 @@ import {
   CheckCircle2,
   Clock,
   MessageSquare,
+  QrCode,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
 import AdminGuard from '../../../components/AdminGuard';
 import WhatsappAutoScheduler from '../../../components/WhatsappAutoScheduler';
@@ -36,6 +39,7 @@ export default function AdminWhatsAppNoraPage() {
   const [tipTexto, setTipTexto] = useState(TIPS_PRESETS[0].texto);
   const [mensaje, setMensaje] = useState('');
   const [error, setError] = useState('');
+  const [pairingLoading, setPairingLoading] = useState(false);
 
   async function cargar() {
     try {
@@ -61,6 +65,64 @@ export default function AdminWhatsAppNoraPage() {
   useEffect(() => {
     cargar();
   }, []);
+
+  // Polling automático cada 3s mientras está generando QR o esperando escaneo
+  useEffect(() => {
+    if (!status || (status.status !== 'connecting' && status.status !== 'qr_ready')) return;
+    const timer = setInterval(async () => {
+      try {
+        const st = await apiFetch('/api/whatsapp/status');
+        setStatus(st);
+        if (st.connected) {
+          const grps = await apiFetch('/api/whatsapp/groups');
+          setGroups(grps);
+          setSelectedGroups(grps.map((g) => g.id));
+          setMensaje(`WhatsApp vinculado correctamente (+${st.phone || 'línea activa'}).`);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [status?.status]);
+
+  async function handleConnect() {
+    setPairingLoading(true);
+    setError('');
+    setMensaje('');
+    try {
+      const st = await apiFetch('/api/whatsapp/connect', { method: 'POST' });
+      setStatus(st);
+      if (st.connected) {
+        const grps = await apiFetch('/api/whatsapp/groups');
+        setGroups(grps);
+        setSelectedGroups(grps.map((g) => g.id));
+        setMensaje(`WhatsApp conectado (+${st.phone || 'línea activa'}).`);
+      }
+    } catch (e) {
+      setError(e.message || 'No se pudo iniciar la vinculación con QR');
+    } finally {
+      setPairingLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (!window.confirm('¿Desvincular este número de WhatsApp para conectar otro?')) return;
+    setPairingLoading(true);
+    setError('');
+    setMensaje('');
+    try {
+      const st = await apiFetch('/api/whatsapp/logout', { method: 'POST' });
+      setStatus(st);
+      setGroups([]);
+      setSelectedGroups([]);
+      setMensaje('Número desvinculado. Hacé clic en "Vincular con QR" para conectar una nueva línea.');
+    } catch (e) {
+      setError(e.message || 'No se pudo desvincular');
+    } finally {
+      setPairingLoading(false);
+    }
+  }
 
   function toggleGroup(id) {
     setSelectedGroups((prev) =>
@@ -139,17 +201,76 @@ export default function AdminWhatsAppNoraPage() {
 
           {status && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
-                <CheckCircle2 className="w-4 h-4" />
-                Línea activa ({status.mode === 'nexora-live' ? 'Nexora Live' : 'Modo Seguro Local'})
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0B1F3A]/5 text-[#0B1F3A] text-xs font-bold">
-                <ShieldCheck className="w-4 h-4 text-[#FF6B00]" />
-                Sesión protegida (sin auto-borrado)
-              </span>
+              {status.connected ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Conectado {status.phone ? `· +${status.phone}` : ''}
+                </span>
+              ) : status.status === 'qr_ready' || status.status === 'connecting' ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  Esperando escaneo QR...
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold">
+                  Desconectado
+                </span>
+              )}
+
+              {!status.connected ? (
+                <button
+                  type="button"
+                  disabled={pairingLoading}
+                  onClick={handleConnect}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] disabled:bg-slate-300 text-white text-xs font-bold"
+                >
+                  <QrCode className="w-4 h-4" />
+                  {pairingLoading ? 'Generando QR...' : 'Vincular con QR'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={pairingLoading}
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-red-200 hover:bg-red-50 text-red-700 text-xs font-bold"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Desvincular / Cambiar número
+                </button>
+              )}
             </div>
           )}
         </div>
+
+        {/* Tarjeta de pareo QR en vivo */}
+        {status && !status.connected && (status.qrDataUrl || status.status === 'connecting') && (
+          <div className="bg-white rounded-2xl border-2 border-[#FF6B00] p-6 flex flex-col sm:flex-row items-center gap-6">
+            {status.qrDataUrl ? (
+              <img
+                src={status.qrDataUrl}
+                alt="QR WhatsApp Huerta Hogar"
+                className="w-56 h-56 rounded-xl border border-[#E2E8F0] bg-white p-2 shrink-0"
+              />
+            ) : (
+              <div className="w-56 h-56 rounded-xl bg-[#F7F8FA] border border-[#E2E8F0] flex items-center justify-center text-xs font-semibold text-[#475569] shrink-0">
+                Generando código QR...
+              </div>
+            )}
+            <div className="space-y-2 text-sm text-[#475569]">
+              <h2 className="font-display font-bold text-lg text-[#0B1F3A]">
+                Escaneá el QR para vincular tu WhatsApp real
+              </h2>
+              <ol className="list-decimal list-inside space-y-1 text-xs">
+                <li>Abrí <strong>WhatsApp</strong> en el teléfono de Huerta Hogar.</li>
+                <li>Tocá <strong>Menú (⋮)</strong> o <strong>Configuración → Dispositivos vinculados</strong>.</li>
+                <li>Tocá <strong>Vincular un dispositivo</strong> y apuntá la cámara a este código QR.</li>
+              </ol>
+              <p className="text-xs text-[#64748B] pt-1">
+                Esta pantalla se actualiza automáticamente cada 3 segundos hasta confirmar la conexión.
+              </p>
+            </div>
+          </div>
+        )}
 
         {mensaje && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">
@@ -173,6 +294,13 @@ export default function AdminWhatsAppNoraPage() {
                 </h2>
               </div>
               <div className="space-y-2">
+                {groups.length === 0 && (
+                  <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E2E8F0] text-xs text-[#64748B]">
+                    {status?.connected
+                      ? 'No se encontraron grupos en esta cuenta de WhatsApp.'
+                      : 'Vinculá tu número con el QR para cargar tus grupos reales de WhatsApp.'}
+                  </div>
+                )}
                 {groups.map((g) => (
                   <label
                     key={g.id}
@@ -203,6 +331,13 @@ export default function AdminWhatsAppNoraPage() {
                 </h2>
               </div>
               <div className="space-y-3">
+                {(status?.inbox || []).length === 0 && (
+                  <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E2E8F0] text-xs text-[#64748B]">
+                    {status?.connected
+                      ? 'Sin consultas entrantes todavía en esta sesión.'
+                      : 'Conectá WhatsApp con el QR para ver consultas reales en vivo.'}
+                  </div>
+                )}
                 {(status?.inbox || []).map((inq) => (
                   <div key={inq.id} className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E2E8F0] text-sm">
                     <div className="flex items-center justify-between mb-1">

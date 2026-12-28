@@ -9,6 +9,7 @@ import {
   buildDeterministicNoraReply,
 } from '../../../packages/nora-bridge/index.js';
 import { registerMercadoLibreRoutes } from './mercadolibre.js';
+import * as wa from './whatsapp.js';
 
 const app = Fastify({ logger: true });
 
@@ -579,62 +580,39 @@ app.delete('/api/demo/purge', { preHandler: requireGerente }, async () => {
 });
 
 // ============================================================================
-// PANEL DE WHATSAPP DE NORA (/api/whatsapp/*) — Con modo seguro/simulado local
+// PANEL DE WHATSAPP DE NORA (/api/whatsapp/*) — Pareo real con QR (Baileys)
 // ============================================================================
-const WHATSAPP_GROUPS = [
-  { id: 'grp-caba-gba', nombre: 'Ofertas Huerta Hogar CABA / GBA', miembros: 214, activo: true },
-  { id: 'grp-interior', nombre: 'Línea Blanca — Envíos Interior', miembros: 148, activo: true },
-  { id: 'grp-vip', nombre: 'Clientes VIP & Arquitectos', miembros: 63, activo: true },
-];
-
-const WHATSAPP_INBOX = [
-  {
-    id: 'inq-1',
-    cliente: 'Sofía M. (CP 1425)',
-    mensaje: 'Hola Nora, ¿tienen stock de la Heladera Whirlpool 375L para entrega mañana?',
-    hace: 'Hace 12 min',
-    estado: 'respondido_nora',
-  },
-  {
-    id: 'inq-2',
-    cliente: 'Gustavo R. (CP 5000)',
-    mensaje: '¿Cuánto sale el envío del Lavarropas Drean 8 Kg a Córdoba Capital?',
-    hace: 'Hace 28 min',
-    estado: 'pendiente_cierre',
-  },
-];
-
 let lastOfferSentAt = 0;
 let lastTipSentAt = 0;
 const COOLDOWN_MS = 15000;
 const whatsappOutbox = [];
 
 app.get('/api/whatsapp/status', { preHandler: requireStaff }, async () => {
-  const [ping, cfg] = await Promise.all([notifyNexoraEvent('whatsapp.status_check', {}), repo.getConfig()]);
-  const live = Boolean(ping.ok);
-  return {
-    mode: live ? 'nexora-live' : 'simulated-safe',
-    connected: true,
-    phone: cfg.whatsapp_nora_numero,
-    qrRequired: false,
-    sessionHealth: {
-      status: 'saludable',
-      autoDeleteCredentials: false,
-      note: 'Sesión protegida: nunca se borran credenciales automáticamente.',
-    },
-    inbox: WHATSAPP_INBOX,
-    recentOutbox: whatsappOutbox.slice(0, 6),
-    cooldownSeconds: COOLDOWN_MS / 1000,
-  };
+  const cfg = await repo.getStoreSettings();
+  return wa.getWhatsappStatus(cfg.whatsapp_number);
 });
 
-app.get('/api/whatsapp/groups', { preHandler: requireStaff }, async () => WHATSAPP_GROUPS);
+app.post('/api/whatsapp/connect', { preHandler: requireStaff }, async () => {
+  return wa.connectWhatsapp();
+});
+
+app.post('/api/whatsapp/logout', { preHandler: requireStaff }, async () => {
+  return wa.logoutWhatsapp();
+});
+
+app.get('/api/whatsapp/groups', { preHandler: requireStaff }, async () => {
+  return wa.getWhatsappGroups();
+});
 
 app.post('/api/whatsapp/send-offer', { preHandler: requireStaff }, async (req, reply) => {
   const now = Date.now();
   if (now - lastOfferSentAt < COOLDOWN_MS) {
     const waitSec = Math.ceil((COOLDOWN_MS - (now - lastOfferSentAt)) / 1000);
     return reply.code(429).send({ error: `Cooldown activo. Esperá ${waitSec}s antes de enviar otra oferta.` });
+  }
+
+  if (!wa.isWhatsappConnected()) {
+    return reply.code(400).send({ error: 'WhatsApp no está conectado. Vinculá tu número con el QR primero.' });
   }
 
   const { producto_id, group_ids = [], modo = 'contado' } = req.body || {};
@@ -644,6 +622,17 @@ app.post('/api/whatsapp/send-offer', { preHandler: requireStaff }, async (req, r
 
   lastOfferSentAt = now;
   const shortUrl = `https://huertahogar.ar/p/${prod.slug}`;
+  const precio = modo === 'contado' ? fmtARS(prod.precio_contado) : fmtARS(prod.precio_lista_web);
+  const textoOferta =
+    `🔥 *${prod.nombre}* (${prod.marca})\n` +
+    `• ${modo === 'contado' ? 'Contado / Transferencia' : 'Lista / Cuotas'}: *${precio}*\n` +
+    `• Ver ficha: ${shortUrl}`;
+
+  for (let i = 0; i < group_ids.length; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, COOLDOWN_MS));
+    await wa.sendWhatsappMessage(group_ids[i], textoOferta);
+  }
+
   const entry = {
     id: randomUUID(),
     tipo: 'oferta_placa_9_16',
@@ -665,12 +654,21 @@ app.post('/api/whatsapp/tips', { preHandler: requireStaff }, async (req, reply) 
     return reply.code(429).send({ error: `Cooldown activo. Esperá ${waitSec}s antes de enviar otro tip.` });
   }
 
+  if (!wa.isWhatsappConnected()) {
+    return reply.code(400).send({ error: 'WhatsApp no está conectado. Vinculá tu número con el QR primero.' });
+  }
+
   const { titulo, texto, group_ids = [] } = req.body || {};
   if (!texto || !group_ids.length) {
     return reply.code(400).send({ error: 'Ingresá el texto del tip y seleccioná al menos un grupo.' });
   }
 
   lastTipSentAt = now;
+  for (let i = 0; i < group_ids.length; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, COOLDOWN_MS));
+    await wa.sendWhatsappMessage(group_ids[i], texto);
+  }
+
   const entry = {
     id: randomUUID(),
     tipo: 'tip_compra',
@@ -748,9 +746,8 @@ async function runWhatsappSchedulerTick() {
       }
     }
 
-    // Verificar que el socket de Baileys/Nexora esté conectado
-    const ping = await notifyNexoraEvent('whatsapp.status_check', {});
-    if (!ping.ok) {
+    // Verificar que el socket de Baileys esté conectado
+    if (!wa.isWhatsappConnected()) {
       return { ran: false, reason: 'whatsapp_not_connected' };
     }
 
@@ -786,17 +783,18 @@ async function runWhatsappSchedulerTick() {
       if (i > 0) {
         await new Promise((r) => setTimeout(r, COOLDOWN_MS));
       }
-      const dispatch = await notifyNexoraEvent('whatsapp.auto_broadcast', {
-        tipo,
-        destino,
-        producto_id: chosenProd?.id || null,
-        detalle,
-      });
+      let ok = false;
+      try {
+        await wa.sendWhatsappMessage(destino, detalle);
+        ok = true;
+      } catch {
+        ok = false;
+      }
       await repo.addWhatsappBroadcastLog({
         tipo,
         destino,
         detalle,
-        resultado: dispatch.ok ? 'ok' : 'error',
+        resultado: ok ? 'ok' : 'error',
       });
     }
 
