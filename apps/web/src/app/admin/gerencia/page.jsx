@@ -14,6 +14,7 @@ import {
 import AdminGuard from '../../../components/AdminGuard';
 import CatalogImporter from '../../../components/CatalogImporter';
 import OperatorsManager from '../../../components/OperatorsManager';
+import NoraCopilotPanel from '../../../components/NoraCopilotPanel';
 import { apiFetch, formatARS } from '../../../lib/api';
 import { getAdminSession } from '../../../lib/auth';
 
@@ -435,6 +436,9 @@ export default function AdminGerenciaPage() {
 
         {/* Usuarios y Operadores */}
         <OperatorsManager />
+
+        {/* Nora Copilot Interno del NOC */}
+        <NoraCopilotPanel />
 
         {/* Limpieza de Catálogo de Prueba (doble confirmación) */}
         {demoSummary && (

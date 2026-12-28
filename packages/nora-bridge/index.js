@@ -50,7 +50,7 @@ export function calcularEnvioCP(cpRaw) {
   if (cp >= 1000 && cp <= 1499) {
     return {
       cp: String(cp),
-      zona: 'CABA (Flete propio Huerta Hogar)',
+      zona: 'CABA (Envío coordinado Huerta Hogar)',
       demora: '24 a 48 hs hábiles',
       costo: 18000,
     };
@@ -58,7 +58,7 @@ export function calcularEnvioCP(cpRaw) {
   if (cp >= 1600 && cp <= 1899) {
     return {
       cp: String(cp),
-      zona: 'GBA (Flete propio Huerta Hogar)',
+      zona: 'GBA (Envío coordinado Huerta Hogar)',
       demora: '24 a 72 hs hábiles',
       costo: 24000,
     };
@@ -126,49 +126,91 @@ export async function askNexoraNoraChat(payload) {
 
 /**
  * Motor determinístico de respaldo "Nora Vendedora de Clase Mundial" (es-AR)
- * Lee catálogo real, stock, triple precio y calcula envío por CP.
+ * Lee catálogo real en vivo, stock, triple precio, store_settings y calcula envío por CP.
+ * Reglas: nunca inventa precios/specs, nunca menciona "flete propio".
  */
-export function buildDeterministicNoraReply({ message, productSlug, cp, productos, config }) {
+export function buildDeterministicNoraReply({ message, productSlug, cp, productos, config, storeSettings }) {
   const text = String(message || '').trim();
   const lower = text.toLowerCase();
   const cuotas = config?.cuotas_sin_interes || 6;
   const descPct = config?.descuento_contado_pct || 10;
+  const salesPhone = storeSettings?.sales_phone || '+54 9 11 3171-7941';
+  const adminPhone = storeSettings?.admin_phone || '+54 9 11 6689-6008';
+  const contactEmail = storeSettings?.contact_email || 'nexoraone@nexativanews.com.ar';
+  const waNumber = storeSettings?.whatsapp_number || DEFAULT_NORA_WHATSAPP;
 
   // 1. Detectar Código Postal en el mensaje o en el parámetro
   const cpMatch = text.match(/\b(\d{4})\b/);
   const detectedCp = cpMatch ? cpMatch[1] : cp || '';
   const envio = detectedCp ? calcularEnvioCP(detectedCp) : null;
 
-  // 2. Identificar producto en contexto o mencionado
+  // 2. Consultas de contacto directo
+  if (
+    lower.includes('telefono') ||
+    lower.includes('teléfono') ||
+    lower.includes('whatsapp') ||
+    lower.includes('contacto') ||
+    lower.includes('mail') ||
+    lower.includes('correo')
+  ) {
+    return {
+      engine: 'nora-live-db',
+      reply:
+        `Podés comunicarte directamente con **Huerta Hogar**:\n` +
+        `• **Ventas y soporte:** ${salesPhone}\n` +
+        `• **Administración:** ${adminPhone}\n` +
+        `• **Correo:** ${contactEmail}\n` +
+        `• **WhatsApp directo:** https://wa.me/${waNumber}`,
+      recommendedProduct: null,
+      shippingEstimate: envio,
+      readyToClose: false,
+      quickReplies: ['Ver catálogo', '¿Cómo son los envíos?', '¿Tienen garantía oficial?'],
+    };
+  }
+
+  // 3. Búsqueda real en vivo por slug, SKU, sku_origen, nombre, marca o categoría
   const activos = (productos || []).filter((p) => p.activo);
   let producto = productSlug ? activos.find((p) => p.slug === productSlug) : null;
+  let matches = [];
 
-  if (!producto) {
-    const keywords = [
-      { keys: ['heladera', 'whirlpool', 'freezer'], slug: 'heladeras' },
-      { keys: ['lavarropas', 'drean', 'lavar'], slug: 'lavarropas' },
-      { keys: ['cocina', 'longvie', 'hornalla', 'horno'], slug: 'cocinas' },
-      { keys: ['aire', 'split', 'bgh', 'inverter', 'frio', 'frío'], slug: 'aires-acondicionados' },
-      { keys: ['microondas', 'atma', 'grill'], slug: 'microondas' },
-      { keys: ['tv', 'tele', 'televisor', 'samsung', '55', 'smart'], slug: 'tv-audio' },
-    ];
-    for (const kw of keywords) {
-      if (kw.keys.some((k) => lower.includes(k))) {
-        producto = activos.find((p) => p.categoria_slug === kw.slug) || null;
-        if (producto) break;
+  if (!producto && text.length >= 2) {
+    const tokens = lower
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .split(/[^a-z0-9-]+/)
+      .filter((t) => t.length >= 2 && !['hola', 'buenas', 'quiero', 'busco', 'precio', 'cuanto', 'sale', 'tienen', 'stock', 'para', 'envio', 'con', 'por', 'del', 'una', 'uno', 'los', 'las'].includes(t));
+
+    if (tokens.length > 0) {
+      matches = activos.filter((p) => {
+        const hay = `${p.nombre} ${p.marca} ${p.categoria_nombre} ${p.categoria_slug} ${p.sku} ${p.sku_origen || ''}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        return tokens.some((t) => hay.includes(t));
+      });
+      if (matches.length === 1) {
+        producto = matches[0];
+      } else if (matches.length > 1) {
+        // Priorizar coincidencia exacta de SKU o mayor cantidad de tokens
+        const exactSku = matches.find(
+          (p) =>
+            lower.includes(String(p.sku || '').toLowerCase()) ||
+            (p.sku_origen && lower.includes(String(p.sku_origen).toLowerCase()))
+        );
+        producto = exactSku || matches[0];
       }
     }
   }
 
-  // 3. Respuestas a dudas frecuentes (garantía, factura, devoluciones)
+  // 4. Respuestas a dudas frecuentes (garantía, factura, devoluciones, envíos)
   if (lower.includes('garant') || lower.includes('falla') || lower.includes('service')) {
     return {
-      engine: 'nora-local-fallback',
+      engine: 'nora-live-db',
       reply:
         'Todos los productos de Huerta Hogar son nuevos, en caja cerrada y cuentan con **garantía oficial de fábrica de 12 meses** en todo el país. Además, antes de despachar te enviamos **2 fotos reales de control de calidad** para que veas tu equipo impecable.',
       recommendedProduct: producto,
       shippingEstimate: envio,
-      readyToClose: Boolean(producto),
+      readyToClose: Boolean(producto && producto.stock_actual > 0),
       quickReplies: producto
         ? ['Calcular envío con mi CP', '¿Cómo pago contado?', 'Quiero confirmar el pedido']
         : ['Ver heladeras', 'Ver lavarropas', 'Ver aires acondicionados'],
@@ -177,46 +219,71 @@ export function buildDeterministicNoraReply({ message, productSlug, cp, producto
 
   if (lower.includes('factura') || lower.includes('iva') || lower.includes('responsable')) {
     return {
-      engine: 'nora-local-fallback',
+      engine: 'nora-live-db',
       reply:
         'Emitimos **Factura A y Factura B** electrónica en todas las compras. Si necesitás Factura A, solo nos pasás tu CUIT al confirmar el pedido.',
       recommendedProduct: producto,
       shippingEstimate: envio,
-      readyToClose: Boolean(producto),
+      readyToClose: Boolean(producto && producto.stock_actual > 0),
       quickReplies: ['¿Cómo son los envíos?', 'Ver precio contado', 'Seguir por WhatsApp'],
     };
   }
 
   if (lower.includes('cambio') || lower.includes('devoluc')) {
     return {
-      engine: 'nora-local-fallback',
+      engine: 'nora-live-db',
       reply:
         'Tenés **10 días corridos** desde que recibís tu compra para cambios o devoluciones sin vueltas (Ley de Defensa del Consumidor), siempre con el producto y embalaje original.',
       recommendedProduct: producto,
       shippingEstimate: envio,
-      readyToClose: Boolean(producto),
+      readyToClose: Boolean(producto && producto.stock_actual > 0),
       quickReplies: ['¿Tienen garantía oficial?', 'Calcular envío', 'Ver catálogo'],
     };
   }
 
-  // 4. Si hay producto identificado: asesoramiento completo + ahorro contado vs cuotas + CP
+  // 5. Si hay producto identificado: asesoramiento con datos reales de DB
   if (producto) {
-    const ahorro = producto.precio_lista_web - producto.precio_contado;
+    if (producto.stock_actual <= 0) {
+      return {
+        engine: 'nora-live-db',
+        reply:
+          `Actualmente **${producto.nombre} (${producto.marca})** (SKU: ${producto.sku}) se encuentra **sin stock disponible**.\n\n` +
+          `Si querés que te avisemos apenas ingrese o te pasemos una alternativa similar, escribinos directo por WhatsApp al **${salesPhone}** (https://wa.me/${waNumber}).`,
+        recommendedProduct: producto,
+        shippingEstimate: envio,
+        readyToClose: false,
+        quickReplies: ['Ver catálogo disponible', 'Contacto directo'],
+      };
+    }
+
+    const ahorro = Math.max(0, producto.precio_lista_web - producto.precio_contado);
     const valorCuota = Math.round(producto.precio_lista_web / cuotas);
 
-    let reply = `¡Excelente elección! Tengo stock inmediato del **${producto.nombre} (${producto.marca})** (${producto.stock_actual} unidades disponibles).\n\n`;
-    reply += `• **Contado / Transferencia (${descPct}% OFF):** ${formatARS(producto.precio_contado)} *(te ahorrás ${formatARS(ahorro)})*\n`;
-    reply += `• **Lista / Tarjeta:** ${formatARS(producto.precio_lista_web)} — hasta **${cuotas} cuotas sin interés de ${formatARS(valorCuota)}**\n`;
+    let reply = `Tengo stock inmediato de **${producto.nombre} (${producto.marca})** · SKU: ${producto.sku} (${producto.stock_actual} u. disponibles).\n\n`;
+    reply += `• **Contado / Transferencia (${descPct}% OFF):** ${formatARS(producto.precio_contado)}`;
+    if (ahorro > 0) reply += ` *(te ahorrás ${formatARS(ahorro)})*`;
+    reply += `\n• **Lista / Tarjeta:** ${formatARS(producto.precio_lista_web)} — hasta **${cuotas} cuotas sin interés de ${formatARS(valorCuota)}**\n`;
+
+    if (matches.length > 1) {
+      const otras = matches
+        .filter((m) => m.id !== producto.id && m.stock_actual > 0)
+        .slice(0, 2)
+        .map((m) => `• ${m.nombre} (${m.marca}): ${formatARS(m.precio_contado)} contado / ${formatARS(m.precio_lista_web)} lista`)
+        .join('\n');
+      if (otras) {
+        reply += `\nOtras opciones reales en stock:\n${otras}\n`;
+      }
+    }
 
     if (envio) {
       reply += `\n🚚 **Envío a CP ${envio.cp}:** ${envio.zona} · **${formatARS(envio.costo)}** (${envio.demora}).\n`;
-      reply += `\n¿Querés que te lo reserve ahora mismo o seguimos por WhatsApp?`;
+      reply += `\n¿Querés que te lo reserve ahora mismo o seguimos por WhatsApp (${salesPhone})?`;
     } else {
-      reply += `\nDecime tu **Código Postal** (ej: 1425, 1642 o 5000) y te confirmo al toque si va con flete propio o expreso asegurado.`;
+      reply += `\nDecime tu **Código Postal** (ej: 1425, 1642 o 5000) y te confirmo el costo de envío coordinado en CABA/GBA o envío asegurado a todo el país.`;
     }
 
     return {
-      engine: 'nora-local-fallback',
+      engine: 'nora-live-db',
       reply,
       recommendedProduct: producto,
       shippingEstimate: envio,
@@ -227,13 +294,13 @@ export function buildDeterministicNoraReply({ message, productSlug, cp, producto
     };
   }
 
-  // 5. Si solo preguntó por envío / CP sin producto
+  // 6. Si preguntó por envío / CP sin producto
   if (envio) {
     return {
-      engine: 'nora-local-fallback',
+      engine: 'nora-live-db',
       reply:
         `Para el **CP ${envio.cp}** aplicamos **${envio.zona}** por **${formatARS(envio.costo)}** (${envio.demora}).\n\n` +
-        `¿Qué electrodoméstico estás buscando hoy? Tenemos heladeras, lavarropas, cocinas, aires acondicionados, microondas y Smart TVs con ${descPct}% OFF por transferencia.`,
+        `¿Qué producto estás buscando hoy? Contamos con envíos coordinados en CABA/GBA y envíos asegurados a todo el país.`,
       recommendedProduct: null,
       shippingEstimate: envio,
       readyToClose: false,
@@ -241,18 +308,38 @@ export function buildDeterministicNoraReply({ message, productSlug, cp, producto
     };
   }
 
-  // 6. Saludo / asesoramiento general con catálogo real
-  const destacados = activos.filter((p) => p.destacado).slice(0, 3);
-  const listaDestacados = destacados
-    .map((p) => `• **${p.nombre}** (${p.marca}): ${formatARS(p.precio_contado)} contado`)
-    .join('\n');
+  // 7. Si buscó algo específico pero no está en el catálogo
+  const isGreeting = /^(hola|buen|buenas|hey|que tal|qué tal|menu|menú|catalogo|catálogo|ver|ayuda)/.test(lower);
+  if (text.length >= 3 && !isGreeting && !lower.includes('envio') && !lower.includes('envío')) {
+    return {
+      engine: 'nora-live-db',
+      reply:
+        `No encontré "${text}" en nuestro catálogo cargado actualmente.\n\n` +
+        `Si buscás un modelo o marca específica, escribinos por WhatsApp al **${salesPhone}** (https://wa.me/${waNumber}) y un asesor verifica disponibilidad al instante.`,
+      recommendedProduct: null,
+      shippingEstimate: null,
+      readyToClose: false,
+      quickReplies: ['Ver catálogo disponible', '¿Cómo son los envíos?', 'Contacto directo'],
+    };
+  }
+
+  // 8. Saludo / asesoramiento general con catálogo real
+  const disponibles = activos.filter((p) => p.stock_actual > 0);
+  const destacados = (disponibles.filter((p) => p.destacado).length > 0 ? disponibles.filter((p) => p.destacado) : disponibles).slice(0, 3);
+  const listaDestacados =
+    destacados.length > 0
+      ? destacados
+          .map((p) => `• **${p.nombre}** (${p.marca}): ${formatARS(p.precio_contado)} contado / ${formatARS(p.precio_lista_web)} lista`)
+          .join('\n')
+      : '• Consultanos por WhatsApp para recibir la lista actualizada de hoy.';
 
   return {
-    engine: 'nora-local-fallback',
+    engine: 'nora-live-db',
     reply:
       `¡Hola! Soy **Nora**, tu asesora de ventas en **Huerta Hogar** 👋\n\n` +
-      `Hoy tenemos **${descPct}% OFF por transferencia/efectivo** y hasta **${cuotas} cuotas sin interés**. Estos son algunos de los más buscados con stock hoy:\n${listaDestacados}\n\n` +
-      `Contame qué estás buscando o pasame tu **Código Postal** para cotizarte el envío.`,
+      `Hoy tenemos **${descPct}% OFF por transferencia/efectivo**, hasta **${cuotas} cuotas sin interés**, envíos coordinados en CABA/GBA y envíos asegurados a todo el país.\n\n` +
+      `Algunos equipos con stock hoy:\n${listaDestacados}\n\n` +
+      `Contame qué modelo, marca o SKU buscás, o pasame tu **Código Postal** para cotizar el envío.`,
     recommendedProduct: null,
     shippingEstimate: null,
     readyToClose: false,

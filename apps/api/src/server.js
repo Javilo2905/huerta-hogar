@@ -232,30 +232,202 @@ app.get('/api/auth/me', async (req, reply) => {
 });
 
 // ============================================================================
-// NORA VENDEDORA DE CLASE MUNDIAL (Chat conectado a catálogo real + Nexora :3020)
+// NORA VENDEDORA DE CLASE MUNDIAL (Chat público conectado a Neon + store_settings)
 // ============================================================================
 app.post('/api/nora/chat', async (req) => {
   const { message = '', history = [], productSlug = null, cp = '' } = req.body || {};
-  const [activos, cfg] = await Promise.all([repo.getProductos(), repo.getConfig()]);
+  const [activos, cfg, storeSettings] = await Promise.all([
+    repo.getProductos(),
+    repo.getConfig(),
+    repo.getStoreSettings(),
+  ]);
 
-  // 1. Intentar Nexora One Engine (:3020)
+  // 1. Intentar Nexora One Engine (:3020) si está configurado y online
   const nexoraReply = await askNexoraNoraChat({
     message,
     history,
     productSlug,
     cp,
     catalogCount: activos.length,
+    storeSettings,
   });
   if (nexoraReply) return nexoraReply;
 
-  // 2. Motor determinístico de respaldo usando el catálogo real
+  // 2. Motor determinístico con datos reales en vivo de Neon PostgreSQL
   return buildDeterministicNoraReply({
     message,
     productSlug,
     cp,
     productos: activos,
     config: cfg,
+    storeSettings,
   });
+});
+
+// ============================================================================
+// NORA COPILOT INTERNO DEL NOC (POST /api/nora/copilot — solo ventas/gerente)
+// ============================================================================
+function fmtARS(val) {
+  return new Intl.NumberFormat('es-AR', {
+    style: 'currency',
+    currency: 'ARS',
+    maximumFractionDigits: 0,
+  }).format(Number(val || 0));
+}
+
+app.post('/api/nora/copilot', { preHandler: requireStaff }, async (req) => {
+  const text = String(req.body?.message || '').trim();
+  const lower = text.toLowerCase();
+  const isGerente = req.user?.role === 'gerente';
+
+  // 1. Guías de uso del sistema
+  if (lower.includes('csv') || lower.includes('importar') || lower.includes('planilla') || lower.includes('excel')) {
+    return {
+      reply:
+        `📋 **Cómo importar un CSV de proveedor paso a paso:**\n` +
+        `1. En **Gerencia / NOC**, bajá a la sección **Importar / Cargar Catálogo** y hacé clic en **Descargar plantilla CSV**.\n` +
+        `2. Cargá los productos en Excel (acepta coma \`,\` o punto y coma \`;\` y precios como \`$ 846.000,00\`).\n` +
+        `3. Subí el archivo: si trae códigos del proveedor, elegí si **Conservar código de origen** o **Generar código interno (TIPO-MARCA-MODELO)** (en ambos casos el código original se guarda en \`sku_origen\`).\n` +
+        `4. Revisá la vista previa (Crear / Actualizar / Errores) y confirmá. Nunca se borran productos existentes.`,
+    };
+  }
+
+  if (lower.includes('operador') || lower.includes('usuario') || lower.includes('clave')) {
+    return {
+      reply:
+        `👤 **Cómo crear o gestionar operadores:**\n` +
+        `1. En **Gerencia / NOC**, abrí la sección **Usuarios y Operadores**.\n` +
+        `2. Hacé clic en **+ Nuevo operador**, ingresá **Nombre de operador**, **Clave** (mín. 4 caracteres) y elegí el rol (**Ventas** o **Gerente**). No requiere correo.\n` +
+        `3. En cada fila podés **Cambiar clave** o **Activar / Desactivar** al instante.`,
+    };
+  }
+
+  if (lower.includes('telefono') || lower.includes('teléfono') || lower.includes('contacto') || lower.includes('footer')) {
+    const stg = await repo.getStoreSettings();
+    return {
+      reply:
+        `📞 **Datos de contacto actuales (editables en "Datos de contacto de la tienda"):**\n` +
+        `• Ventas y soporte: ${stg.sales_phone}\n` +
+        `• Administración: ${stg.admin_phone}\n` +
+        `• Correo: ${stg.contact_email}\n` +
+        `• WhatsApp de Nora: ${stg.whatsapp_number}\n\n` +
+        `Podés editarlos en **Gerencia / NOC → Datos de contacto de la tienda** y se reflejan en vivo en el Footer y en Nora.`,
+    };
+  }
+
+  // 2. Alertas de auditoría de catálogo
+  if (lower.includes('alerta') || lower.includes('auditor') || lower.includes('duplicad') || lower.includes('error')) {
+    const audit = await repo.auditProductos();
+    if (audit.total_alertas === 0) {
+      return {
+        reply: `✅ **Auditoría limpia:** revisé los **${audit.total_activos} productos activos** y no encontré duplicados, precios ilógicos ni datos incompletos.`,
+      };
+    }
+    const list = audit.alerts
+      .slice(0, 8)
+      .map((a) => `• **${a.sku}** (${a.nombre}): ${a.issues.join(', ')}`)
+      .join('\n');
+    return {
+      reply: `⚠️ Encontré **${audit.total_alertas} alerta(s)** sobre ${audit.total_activos} productos activos:\n${list}`,
+    };
+  }
+
+  // 3. Stock bajo / stock valorizado
+  if (lower.includes('stock bajo') || lower.includes('critico') || lower.includes('crítico') || lower.includes('reponer')) {
+    const stk = await repo.getStockValorizado();
+    if (stk.stock_critico.length === 0) {
+      return {
+        reply: `✅ No hay productos en stock crítico. Tenés **${stk.productos_activos} productos activos** (${stk.unidades_totales} unidades totales).`,
+      };
+    }
+    const list = stk.stock_critico
+      .slice(0, 10)
+      .map((p) => `• **${p.sku}** — ${p.nombre} (${p.marca}): **${p.stock_actual} u.** (mínimo ${p.stock_minimo})`)
+      .join('\n');
+    return {
+      reply: `📦 **Stock bajo / crítico (${stk.stock_critico.length} productos):**\n${list}`,
+    };
+  }
+
+  // 4. Facturación / ventas del día / caja
+  if (lower.includes('venta') || lower.includes('caja') || lower.includes('factur') || lower.includes('ingreso') || lower.includes('ganancia')) {
+    if (!isGerente) {
+      const peds = await repo.getPedidos();
+      return {
+        reply:
+          `📊 Hay **${peds.length} pedido(s)** registrados en el sistema. El detalle financiero de caja, costos y ganancia neta está restringido al rol **Gerente**.`,
+      };
+    }
+    const caja = await repo.getCaja();
+    const r = caja.resumen;
+    return {
+      reply:
+        `💰 **Resumen de Ventas y Caja en vivo:**\n` +
+        `• Total vendido: **${fmtARS(r.total_vendido)}**\n` +
+        `• Total gastos: **${fmtARS(r.total_gastos)}**\n` +
+        `• Caja disponible: **${fmtARS(r.caja_disponible)}**\n` +
+        `• Ganancia bruta: **${fmtARS(r.ganancia_bruta)}** | Neta: **${fmtARS(r.ganancia_neta)}**\n` +
+        `• Movimientos registrados: **${caja.movimientos.length}**`,
+    };
+  }
+
+  // 5. Estado de pedidos / envíos / entregas
+  if (lower.includes('pedido') || lower.includes('envio') || lower.includes('envío') || lower.includes('entrega') || lower.includes('despacho')) {
+    const peds = await repo.getPedidos();
+    if (peds.length === 0) {
+      return {
+        reply: '📦 Todavía no hay pedidos ni envíos cargados en la base de datos.',
+      };
+    }
+    const list = peds
+      .slice(0, 6)
+      .map((p) => `• **${p.codigo}** — ${p.cliente_nombre} · Estado: **${p.estado}** · ${fmtARS(p.total)} (${p.zona_envio})`)
+      .join('\n');
+    return {
+      reply: `🚚 **Últimos pedidos y envíos (${peds.length} en total):**\n${list}`,
+    };
+  }
+
+  // 6. Búsqueda de producto por nombre, marca, SKU interno o sku_origen
+  const activos = await repo.getProductos();
+  const tokens = lower
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9-]+/)
+    .filter((t) => t.length >= 2 && !['stock', 'precio', 'buscar', 'producto', 'cuanto', 'tiene', 'dame', 'ver'].includes(t));
+
+  if (tokens.length > 0) {
+    const matches = activos.filter((p) => {
+      const hay = `${p.nombre} ${p.marca} ${p.sku} ${p.sku_origen || ''} ${p.categoria_nombre}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return tokens.some((t) => hay.includes(t));
+    });
+    if (matches.length > 0) {
+      const list = matches
+        .slice(0, 6)
+        .map(
+          (p) =>
+            `• **${p.sku}**${p.sku_origen ? ` (origen: ${p.sku_origen})` : ''} — ${p.nombre} (${p.marca}): Contado **${fmtARS(p.precio_contado)}** | Lista **${fmtARS(p.precio_lista_web)}** | Stock: **${p.stock_actual} u.**`
+        )
+        .join('\n');
+      return {
+        reply: `🔎 **Resultados en catálogo (${matches.length}):**\n${list}`,
+      };
+    }
+  }
+
+  return {
+    reply:
+      `Hola ${req.user?.nombre || 'operador'} 👋 Soy **Nora Copilot** conectada en vivo a Neon.\n\n` +
+      `Podés preguntarme por:\n` +
+      `• **Stock bajo** o buscar un producto por nombre, marca, SKU o \`sku_origen\`\n` +
+      `• **Alertas de catálogo** (auditoría real)\n` +
+      `• **Ventas del día** y caja\n` +
+      `• **Estado de pedidos / envíos**\n` +
+      `• **Guías:** cómo importar CSV, editar teléfonos de contacto o crear operadores`,
+  };
 });
 
 // Crear Pedido desde Tienda / Nora (estado pendiente de pago/WhatsApp)
