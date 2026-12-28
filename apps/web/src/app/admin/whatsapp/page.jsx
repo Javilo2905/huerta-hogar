@@ -11,6 +11,7 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import AdminGuard from '../../../components/AdminGuard';
+import WhatsappAutoScheduler from '../../../components/WhatsappAutoScheduler';
 import { apiFetch, formatARS, SHORT_DOMAIN } from '../../../lib/api';
 
 const TIPS_PRESETS = [
@@ -314,6 +315,9 @@ export default function AdminWhatsAppNoraPage() {
             </section>
           </div>
         </div>
+
+        {/* Publicación Automática (Modo Nora Market) */}
+        <WhatsappAutoScheduler groups={groups} selectedGroups={selectedGroups} />
       </main>
     </AdminGuard>
   );

@@ -278,3 +278,33 @@ CREATE TABLE IF NOT EXISTS operadores (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 11. PLANIFICADOR AUTOMÁTICO DE WHATSAPP (Modo Nora Market)
+CREATE TABLE IF NOT EXISTS whatsapp_schedule_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  interval_hours INTEGER NOT NULL DEFAULT 4,
+  window_start TEXT NOT NULL DEFAULT '09:00',
+  window_end TEXT NOT NULL DEFAULT '20:00',
+  max_posts_per_day INTEGER NOT NULL DEFAULT 4,
+  target_groups JSONB NOT NULL DEFAULT '[]'::jsonb,
+  include_status BOOLEAN NOT NULL DEFAULT FALSE,
+  content_rotation JSONB NOT NULL DEFAULT '["oferta","lanzamiento","tip"]'::jsonb,
+  last_run_at TIMESTAMPTZ,
+  last_product_id TEXT,
+  posts_sent_today INTEGER NOT NULL DEFAULT 0,
+  posts_today_date TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO whatsapp_schedule_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS whatsapp_broadcast_log (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  fecha TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  tipo TEXT NOT NULL,
+  destino TEXT NOT NULL,
+  detalle TEXT NOT NULL DEFAULT '',
+  resultado TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

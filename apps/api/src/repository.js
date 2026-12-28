@@ -58,6 +58,25 @@ const memStoreSettings = {
   updated_at: new Date().toISOString(),
 };
 
+const memWhatsappSchedule = {
+  id: 1,
+  enabled: false,
+  interval_hours: 4,
+  window_start: '09:00',
+  window_end: '20:00',
+  max_posts_per_day: 4,
+  target_groups: [],
+  include_status: false,
+  content_rotation: ['oferta', 'lanzamiento', 'tip'],
+  last_run_at: null,
+  last_product_id: null,
+  posts_sent_today: 0,
+  posts_today_date: '',
+  updated_at: new Date().toISOString(),
+};
+
+const memWhatsappLogs = [];
+
 function toNum(v, fallback = 0) {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
@@ -142,6 +161,38 @@ async function ensureSeedIfEmpty(logger) {
   try {
     // Asegurar columna sku_origen en productos para trazabilidad de proveedor
     await query('ALTER TABLE IF EXISTS productos ADD COLUMN IF NOT EXISTS sku_origen TEXT');
+
+    // Asegurar tablas whatsapp_schedule_config y whatsapp_broadcast_log
+    await query(`
+      CREATE TABLE IF NOT EXISTS whatsapp_schedule_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        interval_hours INTEGER NOT NULL DEFAULT 4,
+        window_start TEXT NOT NULL DEFAULT '09:00',
+        window_end TEXT NOT NULL DEFAULT '20:00',
+        max_posts_per_day INTEGER NOT NULL DEFAULT 4,
+        target_groups JSONB NOT NULL DEFAULT '[]'::jsonb,
+        include_status BOOLEAN NOT NULL DEFAULT FALSE,
+        content_rotation JSONB NOT NULL DEFAULT '["oferta","lanzamiento","tip"]'::jsonb,
+        last_run_at TIMESTAMPTZ,
+        last_product_id TEXT,
+        posts_sent_today INTEGER NOT NULL DEFAULT 0,
+        posts_today_date TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await query(`INSERT INTO whatsapp_schedule_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+    await query(`
+      CREATE TABLE IF NOT EXISTS whatsapp_broadcast_log (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        fecha TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        tipo TEXT NOT NULL,
+        destino TEXT NOT NULL,
+        detalle TEXT NOT NULL DEFAULT '',
+        resultado TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
 
     // Asegurar tabla operadores y seed inicial usuario1 / 1111 (gerente)
     await query(`
@@ -1679,4 +1730,154 @@ export async function updateOperador(id, body = {}, currentUser = null) {
     [nextHash, nextActivo, nextRole, op.id]
   );
   return mapOperadorPublic(res.rows[0]);
+}
+
+// ============================================================================
+// PLANIFICADOR AUTOMÁTICO DE WHATSAPP (whatsapp_schedule_config + log)
+// ============================================================================
+function mapScheduleRow(row) {
+  return {
+    id: 1,
+    enabled: Boolean(row.enabled),
+    interval_hours: toNum(row.interval_hours, 4),
+    window_start: row.window_start || '09:00',
+    window_end: row.window_end || '20:00',
+    max_posts_per_day: toNum(row.max_posts_per_day, 4),
+    target_groups: Array.isArray(row.target_groups) ? row.target_groups : [],
+    include_status: Boolean(row.include_status),
+    content_rotation:
+      Array.isArray(row.content_rotation) && row.content_rotation.length > 0
+        ? row.content_rotation
+        : ['oferta', 'lanzamiento', 'tip'],
+    last_run_at: row.last_run_at instanceof Date ? row.last_run_at.toISOString() : row.last_run_at || null,
+    last_product_id: row.last_product_id || null,
+    posts_sent_today: toNum(row.posts_sent_today, 0),
+    posts_today_date: row.posts_today_date || '',
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+export async function getWhatsappSchedule() {
+  if (!useDb) return { ...memWhatsappSchedule };
+  try {
+    const res = await query('SELECT * FROM whatsapp_schedule_config WHERE id = 1');
+    if (res.rows.length === 0) return { ...memWhatsappSchedule };
+    return mapScheduleRow(res.rows[0]);
+  } catch {
+    return { ...memWhatsappSchedule };
+  }
+}
+
+export async function updateWhatsappSchedule(body = {}) {
+  const cur = await getWhatsappSchedule();
+  const next = {
+    enabled: typeof body.enabled === 'boolean' ? body.enabled : cur.enabled,
+    interval_hours: body.interval_hours != null ? Math.max(1, Number(body.interval_hours)) : cur.interval_hours,
+    window_start: body.window_start || cur.window_start,
+    window_end: body.window_end || cur.window_end,
+    max_posts_per_day:
+      body.max_posts_per_day != null ? Math.max(1, Number(body.max_posts_per_day)) : cur.max_posts_per_day,
+    target_groups: Array.isArray(body.target_groups) ? body.target_groups : cur.target_groups,
+    include_status: typeof body.include_status === 'boolean' ? body.include_status : cur.include_status,
+    content_rotation:
+      Array.isArray(body.content_rotation) && body.content_rotation.length > 0
+        ? body.content_rotation
+        : cur.content_rotation,
+    last_run_at: body.last_run_at !== undefined ? body.last_run_at : cur.last_run_at,
+    last_product_id: body.last_product_id !== undefined ? body.last_product_id : cur.last_product_id,
+    posts_sent_today: body.posts_sent_today != null ? Number(body.posts_sent_today) : cur.posts_sent_today,
+    posts_today_date: body.posts_today_date !== undefined ? body.posts_today_date : cur.posts_today_date,
+  };
+
+  if (!useDb) {
+    Object.assign(memWhatsappSchedule, next, { updated_at: new Date().toISOString() });
+    return { ...memWhatsappSchedule };
+  }
+
+  const res = await query(
+    `INSERT INTO whatsapp_schedule_config (
+      id, enabled, interval_hours, window_start, window_end, max_posts_per_day,
+      target_groups, include_status, content_rotation, last_run_at, last_product_id,
+      posts_sent_today, posts_today_date, updated_at
+    ) VALUES (1,$1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9,$10,$11,$12,NOW())
+    ON CONFLICT (id) DO UPDATE SET
+      enabled = EXCLUDED.enabled,
+      interval_hours = EXCLUDED.interval_hours,
+      window_start = EXCLUDED.window_start,
+      window_end = EXCLUDED.window_end,
+      max_posts_per_day = EXCLUDED.max_posts_per_day,
+      target_groups = EXCLUDED.target_groups,
+      include_status = EXCLUDED.include_status,
+      content_rotation = EXCLUDED.content_rotation,
+      last_run_at = EXCLUDED.last_run_at,
+      last_product_id = EXCLUDED.last_product_id,
+      posts_sent_today = EXCLUDED.posts_sent_today,
+      posts_today_date = EXCLUDED.posts_today_date,
+      updated_at = NOW()
+    RETURNING *`,
+    [
+      next.enabled,
+      next.interval_hours,
+      next.window_start,
+      next.window_end,
+      next.max_posts_per_day,
+      JSON.stringify(next.target_groups),
+      next.include_status,
+      JSON.stringify(next.content_rotation),
+      next.last_run_at,
+      next.last_product_id,
+      next.posts_sent_today,
+      next.posts_today_date,
+    ]
+  );
+  return mapScheduleRow(res.rows[0]);
+}
+
+export async function addWhatsappBroadcastLog({ tipo, destino, detalle = '', resultado = 'ok' }) {
+  if (!useDb) {
+    const entry = {
+      id: randomUUID(),
+      fecha: new Date().toISOString(),
+      tipo,
+      destino,
+      detalle,
+      resultado,
+    };
+    memWhatsappLogs.unshift(entry);
+    if (memWhatsappLogs.length > 50) memWhatsappLogs.pop();
+    return entry;
+  }
+
+  const res = await query(
+    `INSERT INTO whatsapp_broadcast_log (tipo, destino, detalle, resultado)
+     VALUES ($1, $2, $3, $4)
+     RETURNING *`,
+    [tipo, destino, detalle, resultado]
+  );
+  const r = res.rows[0];
+  return {
+    id: r.id,
+    fecha: r.fecha instanceof Date ? r.fecha.toISOString() : r.fecha,
+    tipo: r.tipo,
+    destino: r.destino,
+    detalle: r.detalle,
+    resultado: r.resultado,
+  };
+}
+
+export async function getWhatsappBroadcastLogs(limit = 15) {
+  if (!useDb) return memWhatsappLogs.slice(0, limit);
+  try {
+    const res = await query('SELECT * FROM whatsapp_broadcast_log ORDER BY fecha DESC LIMIT $1', [limit]);
+    return res.rows.map((r) => ({
+      id: r.id,
+      fecha: r.fecha instanceof Date ? r.fecha.toISOString() : r.fecha,
+      tipo: r.tipo,
+      destino: r.destino,
+      detalle: r.detalle,
+      resultado: r.resultado,
+    }));
+  } catch {
+    return [];
+  }
 }

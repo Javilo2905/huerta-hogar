@@ -684,6 +684,174 @@ app.post('/api/whatsapp/tips', { preHandler: requireStaff }, async (req, reply) 
   return { ok: true, entry };
 });
 
+// ============================================================================
+// PLANIFICADOR AUTOMÁTICO DE WHATSAPP (Modo Nora Market)
+// ============================================================================
+function getArgentinaNowParts() {
+  const now = new Date();
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Argentina/Buenos_Aires',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+  const dateStr = `${parts.year}-${parts.month}-${parts.day}`;
+  const hm = `${parts.hour}:${parts.minute}`;
+  return { now, dateStr, hm };
+}
+
+function estimateNextRun(sched) {
+  if (!sched?.enabled) return null;
+  const intervalMs = Math.max(1, Number(sched.interval_hours || 4)) * 3600 * 1000;
+  if (!sched.last_run_at) {
+    return new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  }
+  const next = new Date(new Date(sched.last_run_at).getTime() + intervalMs);
+  return next.toISOString();
+}
+
+const AUTO_TIPS = [
+  'Tip Huerta Hogar: Equipos Inverter reducen hasta un 35% el consumo eléctrico mensual. Consultale a Nora por modelos en stock.',
+  'Antes de despachar tu electrodoméstico te enviamos 2 fotos reales de control de calidad. Envíos asegurados a todo el país.',
+  'Pagando por transferencia o efectivo tenés descuento directo sobre precio lista en todo el catálogo de Huerta Hogar.',
+];
+
+let schedulerBusy = false;
+
+async function runWhatsappSchedulerTick() {
+  if (schedulerBusy) return { ran: false, reason: 'already_running' };
+  schedulerBusy = true;
+  try {
+    const sched = await repo.getWhatsappSchedule();
+    if (!sched.enabled) return { ran: false, reason: 'disabled' };
+
+    const { now, dateStr, hm } = getArgentinaNowParts();
+    const postsToday = sched.posts_today_date === dateStr ? sched.posts_sent_today : 0;
+
+    if (hm < sched.window_start || hm > sched.window_end) {
+      return { ran: false, reason: 'outside_window', hm, window: `${sched.window_start}-${sched.window_end}` };
+    }
+
+    if (postsToday >= sched.max_posts_per_day) {
+      return { ran: false, reason: 'daily_limit_reached', postsToday, max: sched.max_posts_per_day };
+    }
+
+    if (sched.last_run_at) {
+      const elapsedMs = now.getTime() - new Date(sched.last_run_at).getTime();
+      const requiredMs = Math.max(1, Number(sched.interval_hours || 4)) * 3600 * 1000;
+      if (elapsedMs < requiredMs) {
+        return { ran: false, reason: 'interval_not_elapsed' };
+      }
+    }
+
+    // Verificar que el socket de Baileys/Nexora esté conectado
+    const ping = await notifyNexoraEvent('whatsapp.status_check', {});
+    if (!ping.ok) {
+      return { ran: false, reason: 'whatsapp_not_connected' };
+    }
+
+    const targets = [...(sched.target_groups || [])];
+    if (sched.include_status) targets.push('status@broadcast');
+    if (targets.length === 0) {
+      return { ran: false, reason: 'no_targets' };
+    }
+
+    const rotation = sched.content_rotation?.length ? sched.content_rotation : ['oferta', 'lanzamiento', 'tip'];
+    const tipo = rotation[postsToday % rotation.length];
+
+    let chosenProd = null;
+    let detalle = '';
+
+    if (tipo === 'tip') {
+      detalle = AUTO_TIPS[postsToday % AUTO_TIPS.length];
+    } else {
+      const activos = (await repo.getProductos()).filter((p) => p.stock_actual > 0);
+      if (activos.length === 0) {
+        return { ran: false, reason: 'no_stock_products' };
+      }
+      const candidates =
+        activos.length > 1 && sched.last_product_id
+          ? activos.filter((p) => p.id !== sched.last_product_id)
+          : activos;
+      chosenProd = tipo === 'lanzamiento' ? candidates[0] : candidates[postsToday % candidates.length];
+      detalle = `${chosenProd.nombre} (${chosenProd.marca}) · Contado ${fmtARS(chosenProd.precio_contado)} · https://huertahogar.ar/p/${chosenProd.slug}`;
+    }
+
+    for (let i = 0; i < targets.length; i++) {
+      const destino = targets[i];
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, COOLDOWN_MS));
+      }
+      const dispatch = await notifyNexoraEvent('whatsapp.auto_broadcast', {
+        tipo,
+        destino,
+        producto_id: chosenProd?.id || null,
+        detalle,
+      });
+      await repo.addWhatsappBroadcastLog({
+        tipo,
+        destino,
+        detalle,
+        resultado: dispatch.ok ? 'ok' : 'error',
+      });
+    }
+
+    await repo.updateWhatsappSchedule({
+      last_run_at: now.toISOString(),
+      last_product_id: chosenProd ? chosenProd.id : sched.last_product_id,
+      posts_sent_today: postsToday + 1,
+      posts_today_date: dateStr,
+    });
+
+    return { ran: true, tipo, targets: targets.length, producto: chosenProd?.nombre || null };
+  } finally {
+    schedulerBusy = false;
+  }
+}
+
+app.get('/api/whatsapp/schedule', { preHandler: requireStaff }, async () => {
+  const [sched, logs] = await Promise.all([repo.getWhatsappSchedule(), repo.getWhatsappBroadcastLogs(15)]);
+  const { dateStr } = getArgentinaNowParts();
+  const normalized = {
+    ...sched,
+    posts_sent_today: sched.posts_today_date === dateStr ? sched.posts_sent_today : 0,
+  };
+  return {
+    config: normalized,
+    nextRunEstimated: estimateNextRun(normalized),
+    logs,
+  };
+});
+
+app.put('/api/whatsapp/schedule', { preHandler: requireStaff }, async (req) => {
+  const updated = await repo.updateWhatsappSchedule(req.body || {});
+  const logs = await repo.getWhatsappBroadcastLogs(15);
+  return {
+    config: updated,
+    nextRunEstimated: estimateNextRun(updated),
+    logs,
+  };
+});
+
+app.post('/api/whatsapp/scheduler/tick', async (req, reply) => {
+  const cronSecret = process.env.CRON_SECRET || AUTH_SECRET;
+  const headerSecret = String(req.headers['x-cron-secret'] || '');
+  const bearerUser = verifyAuthToken(extractBearerToken(req));
+  if (!bearerUser && (!headerSecret || !safeCompareStrings(headerSecret, cronSecret))) {
+    return reply.code(401).send({ error: 'No autorizado para ejecutar scheduler tick' });
+  }
+  return runWhatsappSchedulerTick();
+});
+
+// Worker liviano cada 10 minutos (no bloquea cierre del proceso)
+setInterval(() => {
+  runWhatsappSchedulerTick().catch((err) => app.log.warn({ err: err?.message }, 'Error en tick de WhatsApp scheduler'));
+}, 10 * 60 * 1000).unref();
+
 // Registrar rutas de derivación e integración con Mercado Libre
 registerMercadoLibreRoutes(app, { repo, preHandler: requireStaff });
 
