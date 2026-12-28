@@ -13,6 +13,7 @@ export default function NoraChatWidget({ defaultProduct = null }) {
   const [enviando, setEnviando] = useState(false);
   const [confirmando, setConfirmando] = useState(false);
   const [pedidoCreado, setPedidoCreado] = useState(null);
+  const [whatsappNumber, setWhatsappNumber] = useState('');
   const [mensajes, setMensajes] = useState([
     {
       role: 'nora',
@@ -26,6 +27,14 @@ export default function NoraChatWidget({ defaultProduct = null }) {
   useEffect(() => {
     if (defaultProduct) setProductoActivo(defaultProduct);
   }, [defaultProduct]);
+
+  useEffect(() => {
+    apiFetch('/api/settings')
+      .then((s) => {
+        if (s?.whatsapp_number) setWhatsappNumber(s.whatsapp_number);
+      })
+      .catch(() => {});
+  }, []);
 
   // Compactar botón flotante cuando el usuario llega al Footer para evitar superposición
   useEffect(() => {
@@ -236,7 +245,7 @@ export default function NoraChatWidget({ defaultProduct = null }) {
                       </button>
                     )}
                     <a
-                      href={buildNoraWhatsAppUrl(m.recommendedProduct || productoActivo, cpActual)}
+                      href={buildNoraWhatsAppUrl(m.recommendedProduct || productoActivo, cpActual, whatsappNumber)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="w-full py-2.5 px-3 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white text-xs font-bold flex items-center justify-center gap-1.5"

@@ -9,8 +9,10 @@ import {
   CheckCircle2,
   Package,
   Sliders,
+  Phone,
 } from 'lucide-react';
 import AdminGuard from '../../../components/AdminGuard';
+import CatalogImporter from '../../../components/CatalogImporter';
 import { apiFetch, formatARS } from '../../../lib/api';
 import { getAdminSession } from '../../../lib/auth';
 
@@ -19,24 +21,33 @@ export default function AdminGerenciaPage() {
   const [caja, setCaja] = useState(null);
   const [comisiones, setComisiones] = useState(null);
   const [config, setConfig] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [productos, setProductos] = useState([]);
+  const [categorias, setCategorias] = useState([]);
   const [demoSummary, setDemoSummary] = useState(null);
   const [confirmPurgeStep, setConfirmPurgeStep] = useState(0);
   const [mensaje, setMensaje] = useState('');
 
   async function cargar() {
     try {
-      const [stk, cja, coms, cfg, demo] = await Promise.all([
+      const [stk, cja, coms, cfg, demo, stg, prods, cats] = await Promise.all([
         apiFetch('/api/stock/valorizado'),
         apiFetch('/api/caja'),
         apiFetch('/api/comisiones'),
         apiFetch('/api/config'),
         apiFetch('/api/demo/summary'),
+        apiFetch('/api/settings'),
+        apiFetch('/api/productos'),
+        apiFetch('/api/categorias'),
       ]);
       setStock(stk);
       setCaja(cja);
       setComisiones(coms);
       setConfig(cfg);
       setDemoSummary(demo);
+      setSettings(stg);
+      setProductos(prods);
+      setCategorias(cats);
     } catch (e) {
       setMensaje(`Error: ${e.message}`);
     }
@@ -65,6 +76,20 @@ export default function AdminGerenciaPage() {
       });
       setMensaje('Reglas de precios actualizadas y catálogo recalculado automáticamente.');
       cargar();
+    } catch (err) {
+      setMensaje(`Error: ${err.message}`);
+    }
+  }
+
+  async function handleGuardarSettings(e) {
+    e.preventDefault();
+    try {
+      const updated = await apiFetch('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify(settings),
+      });
+      setSettings(updated);
+      setMensaje('Datos de contacto de la tienda actualizados correctamente.');
     } catch (err) {
       setMensaje(`Error: ${err.message}`);
     }
@@ -330,6 +355,82 @@ export default function AdminGerenciaPage() {
             </div>
           </form>
         )}
+
+        {/* Datos de contacto de la tienda (Footer + Nora WhatsApp) */}
+        {settings && (
+          <form
+            onSubmit={handleGuardarSettings}
+            className="bg-white rounded-2xl border border-[#E2E8F0] p-5"
+          >
+            <div className="flex items-center gap-2 mb-4">
+              <Phone className="w-5 h-5 text-[#FF6B00]" />
+              <div>
+                <h2 className="font-display font-bold text-base text-[#0B1F3A]">
+                  Datos de contacto de la tienda
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Se actualizan en tiempo real en el Footer público y en el botón de WhatsApp de Nora.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Ventas y soporte</label>
+                <input
+                  type="text"
+                  required
+                  value={settings.sales_phone}
+                  onChange={(e) => setSettings({ ...settings, sales_phone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Administración</label>
+                <input
+                  type="text"
+                  required
+                  value={settings.admin_phone}
+                  onChange={(e) => setSettings({ ...settings, admin_phone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Correo de contacto</label>
+                <input
+                  type="email"
+                  required
+                  value={settings.contact_email}
+                  onChange={(e) => setSettings({ ...settings, contact_email: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">WhatsApp de Nora (solo dígitos)</label>
+                <input
+                  type="text"
+                  required
+                  value={settings.whatsapp_number}
+                  onChange={(e) => setSettings({ ...settings, whatsapp_number: e.target.value })}
+                  placeholder="5491131717941"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <button
+                type="submit"
+                className="py-2.5 px-4 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] text-white font-bold text-sm"
+              >
+                Guardar contacto
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Importar / Cargar Catálogo (CSV + Nuevo producto manual) */}
+        <CatalogImporter
+          existingProducts={productos}
+          categorias={categorias}
+          onImported={cargar}
+        />
 
         {/* Limpieza de Catálogo de Prueba (doble confirmación) */}
         {demoSummary && (

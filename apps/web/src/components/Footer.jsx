@@ -4,11 +4,19 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Phone, Mail, ExternalLink } from 'lucide-react';
 import HuertaHogarLogo from './HuertaHogarLogo';
+import { apiFetch } from '../lib/api';
 
 const NEXORA_STORE_URL = 'https://nexora-store-app.vercel.app/?mode=standalone#ecosistema';
+const DEFAULT_SETTINGS = {
+  sales_phone: '+54 9 11 3171-7941',
+  admin_phone: '+54 9 11 6689-6008',
+  contact_email: 'nexoraone@nexativanews.com.ar',
+  whatsapp_number: '5491131717941',
+};
 
 export default function Footer() {
   const [qrUrl, setQrUrl] = useState('');
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
 
   useEffect(() => {
     QRCode.toDataURL(NEXORA_STORE_URL, {
@@ -18,7 +26,16 @@ export default function Footer() {
     })
       .then(setQrUrl)
       .catch(() => {});
+
+    apiFetch('/api/settings')
+      .then((data) => {
+        if (data) setSettings((prev) => ({ ...prev, ...data }));
+      })
+      .catch(() => {});
   }, []);
+
+  const salesTel = settings.sales_phone.replace(/[^\d+]/g, '');
+  const adminTel = settings.admin_phone.replace(/[^\d+]/g, '');
 
   return (
     <footer id="public-footer" className="bg-white border-t border-[#E2E8F0] mt-12">
@@ -26,7 +43,7 @@ export default function Footer() {
         <div className="md:col-span-4">
           <HuertaHogarLogo variant="dark" />
           <p className="mt-3 text-sm text-[#475569] leading-relaxed">
-            Tienda especialista en electrodomésticos y línea blanca en Buenos Aires con flete propio en CABA/GBA y envíos asegurados a todo el país.
+            Tienda especialista en electrodomésticos y línea blanca en Buenos Aires con envíos asegurados a CABA, GBA y todo el país.
           </p>
         </div>
 
@@ -35,7 +52,7 @@ export default function Footer() {
             Envíos y Garantía
           </h3>
           <ul className="text-sm text-[#475569] space-y-1.5">
-            <li>• Flete propio en CABA y GBA (24 a 72 hs)</li>
+            <li>• Envíos coordinados en CABA y GBA</li>
             <li>• Expresos asegurados a todo el interior</li>
             <li>• Garantía oficial de fábrica de 12 meses</li>
             <li>• Emitimos Factura A y Factura B</li>
@@ -49,33 +66,33 @@ export default function Footer() {
           <ul className="text-sm text-[#475569] space-y-2">
             <li>
               <a
-                href="tel:+5491131717941"
+                href={`tel:${salesTel}`}
                 className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
               >
                 <Phone className="w-4 h-4 text-[#FF6B00] shrink-0" />
                 <span>
-                  <strong className="text-[#0B1F3A]">Ventas y soporte:</strong> +54 9 11 3171-7941
+                  <strong className="text-[#0B1F3A]">Ventas y soporte:</strong> {settings.sales_phone}
                 </span>
               </a>
             </li>
             <li>
               <a
-                href="tel:+5491166896008"
+                href={`tel:${adminTel}`}
                 className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
               >
                 <Phone className="w-4 h-4 text-[#0B1F3A] shrink-0" />
                 <span>
-                  <strong className="text-[#0B1F3A]">Administración:</strong> +54 9 11 6689-6008
+                  <strong className="text-[#0B1F3A]">Administración:</strong> {settings.admin_phone}
                 </span>
               </a>
             </li>
             <li>
               <a
-                href="mailto:nexoraone@nexativanews.com.ar"
+                href={`mailto:${settings.contact_email}`}
                 className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
               >
                 <Mail className="w-4 h-4 text-[#0B1F3A] shrink-0" />
-                <span>nexoraone@nexativanews.com.ar</span>
+                <span>{settings.contact_email}</span>
               </a>
             </li>
           </ul>
@@ -117,10 +134,10 @@ export default function Footer() {
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <a
-              href="mailto:nexoraone@nexativanews.com.ar"
+              href={`mailto:${settings.contact_email}`}
               className="hover:text-[#FF6B00] font-medium transition-colors"
             >
-              nexoraone@nexativanews.com.ar
+              {settings.contact_email}
             </a>
           </div>
           <div className="text-center sm:text-right text-[#64748B]">

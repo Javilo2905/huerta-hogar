@@ -13,6 +13,14 @@ import { calcularEnvioCP } from '../../../packages/nora-bridge/index.js';
 
 let useDb = false;
 
+const memStoreSettings = {
+  sales_phone: '+54 9 11 3171-7941',
+  admin_phone: '+54 9 11 6689-6008',
+  contact_email: 'nexoraone@nexativanews.com.ar',
+  whatsapp_number: process.env.NORA_WHATSAPP_NUMBER || '5491131717941',
+  updated_at: new Date().toISOString(),
+};
+
 function toNum(v, fallback = 0) {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
@@ -94,6 +102,29 @@ export async function initStorage(logger) {
 
 async function ensureSeedIfEmpty(logger) {
   try {
+    // Asegurar tabla store_settings automáticamente en Neon/PostgreSQL
+    await query(`
+      CREATE TABLE IF NOT EXISTS store_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        sales_phone TEXT NOT NULL DEFAULT '+54 9 11 3171-7941',
+        admin_phone TEXT NOT NULL DEFAULT '+54 9 11 6689-6008',
+        contact_email TEXT NOT NULL DEFAULT 'nexoraone@nexativanews.com.ar',
+        whatsapp_number TEXT NOT NULL DEFAULT '5491131717941',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await query(
+      `INSERT INTO store_settings (id, sales_phone, admin_phone, contact_email, whatsapp_number)
+       VALUES (1, $1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        memStoreSettings.sales_phone,
+        memStoreSettings.admin_phone,
+        memStoreSettings.contact_email,
+        memStoreSettings.whatsapp_number,
+      ]
+    );
+
     const cfgRes = await query('SELECT COUNT(*)::int AS cnt FROM configuracion_precios');
     if (cfgRes.rows[0]?.cnt === 0) {
       const waNum = process.env.NORA_WHATSAPP_NUMBER || memConfig.whatsapp_nora_numero;
@@ -1130,4 +1161,260 @@ export async function purgeDemo() {
       comisiones: deletedComisiones,
     },
   };
+}
+
+// ============================================================================
+// DATOS DE CONTACTO DE LA TIENDA (store_settings)
+// ============================================================================
+export async function getStoreSettings() {
+  if (!useDb) return { ...memStoreSettings };
+  try {
+    const res = await query('SELECT * FROM store_settings WHERE id = 1');
+    if (res.rows.length === 0) return { ...memStoreSettings };
+    const row = res.rows[0];
+    return {
+      sales_phone: row.sales_phone || memStoreSettings.sales_phone,
+      admin_phone: row.admin_phone || memStoreSettings.admin_phone,
+      contact_email: row.contact_email || memStoreSettings.contact_email,
+      whatsapp_number: row.whatsapp_number || memStoreSettings.whatsapp_number,
+      updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+    };
+  } catch {
+    return { ...memStoreSettings };
+  }
+}
+
+export async function updateStoreSettings(body = {}) {
+  const current = await getStoreSettings();
+  const next = {
+    sales_phone: String(body.sales_phone ?? current.sales_phone).trim() || memStoreSettings.sales_phone,
+    admin_phone: String(body.admin_phone ?? current.admin_phone).trim() || memStoreSettings.admin_phone,
+    contact_email: String(body.contact_email ?? current.contact_email).trim() || memStoreSettings.contact_email,
+    whatsapp_number:
+      String(body.whatsapp_number ?? current.whatsapp_number)
+        .replace(/\D/g, '')
+        .trim() || memStoreSettings.whatsapp_number,
+  };
+
+  if (!useDb) {
+    Object.assign(memStoreSettings, next, { updated_at: new Date().toISOString() });
+    memConfig.whatsapp_nora_numero = next.whatsapp_number;
+    return { ...memStoreSettings };
+  }
+
+  const res = await query(
+    `INSERT INTO store_settings (id, sales_phone, admin_phone, contact_email, whatsapp_number, updated_at)
+     VALUES (1, $1, $2, $3, $4, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       sales_phone = EXCLUDED.sales_phone,
+       admin_phone = EXCLUDED.admin_phone,
+       contact_email = EXCLUDED.contact_email,
+       whatsapp_number = EXCLUDED.whatsapp_number,
+       updated_at = NOW()
+     RETURNING *`,
+    [next.sales_phone, next.admin_phone, next.contact_email, next.whatsapp_number]
+  );
+
+  // Mantener sincronizado whatsapp_nora_numero en configuracion_precios
+  await query('UPDATE configuracion_precios SET whatsapp_nora_numero = $1, updated_at = NOW() WHERE id = 1', [
+    next.whatsapp_number,
+  ]).catch(() => {});
+
+  const row = res.rows[0];
+  return {
+    sales_phone: row.sales_phone,
+    admin_phone: row.admin_phone,
+    contact_email: row.contact_email,
+    whatsapp_number: row.whatsapp_number,
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+// ============================================================================
+// IMPORTACIÓN MASIVA / UPSERT DE CATÁLOGO POR SKU (NUNCA BORRA EXISTENTES)
+// ============================================================================
+export async function importProductos(items = []) {
+  const cfg = await getConfig();
+  const cats = await getCategorias();
+
+  let created = 0;
+  let updated = 0;
+  const errors = [];
+
+  function findCategory(rawCat) {
+    if (!rawCat) return cats[0];
+    const needle = slugify(String(rawCat));
+    return (
+      cats.find(
+        (c) =>
+          c.slug === needle ||
+          slugify(c.nombre) === needle ||
+          c.nombre.toLowerCase().includes(String(rawCat).trim().toLowerCase()) ||
+          needle.includes(c.slug)
+      ) || cats[0]
+    );
+  }
+
+  for (let i = 0; i < items.length; i++) {
+    const row = items[i] || {};
+    const sku = String(row.sku || '').trim();
+    const nombre = String(row.nombre || '').trim();
+    const precioLista = roundARS(row.precio_lista ?? row.precio_lista_web);
+
+    if (!sku || !nombre || !precioLista || precioLista <= 0) {
+      errors.push({
+        index: i + 1,
+        sku: sku || '(sin SKU)',
+        error: 'SKU, nombre y precio_lista (> 0) son obligatorios',
+      });
+      continue;
+    }
+
+    const cat = findCategory(row.categoria || row.categoria_id || row.categoria_slug);
+    const marca = String(row.marca || 'Huerta Hogar').trim();
+    const stock = Math.max(0, Math.round(Number(row.stock ?? row.stock_actual ?? 0) || 0));
+    const costoProv =
+      row.costo_proveedor != null && Number(row.costo_proveedor) > 0
+        ? roundARS(row.costo_proveedor)
+        : roundARS(precioLista * 0.65);
+
+    const calc = calcularTriplePrecio({
+      costo_proveedor: costoProv,
+      precio_lista_web: precioLista,
+      config: cfg,
+      recargo_meli_override: cat?.recargo_mercadolibre_override ?? null,
+    });
+
+    const precioContado =
+      row.precio_contado != null && Number(row.precio_contado) > 0
+        ? roundARS(row.precio_contado)
+        : calc.precio_contado;
+    const imagenUrl = String(row.imagen_url || '').trim();
+    const descripcion = String(row.descripcion || '').trim();
+
+    try {
+      if (!useDb) {
+        const existing = memProductos.find((p) => p.sku.toLowerCase() === sku.toLowerCase());
+        if (existing) {
+          existing.nombre = nombre;
+          existing.marca = marca;
+          existing.categoria_id = cat.id;
+          existing.categoria_nombre = cat.nombre;
+          existing.categoria_slug = cat.slug;
+          existing.precio_lista_web = precioLista;
+          existing.precio_contado = precioContado;
+          existing.precio_mercadolibre = calc.precio_mercadolibre;
+          existing.stock_actual = stock;
+          if (imagenUrl) existing.imagen_url = imagenUrl;
+          if (descripcion) existing.descripcion = descripcion;
+          existing.activo = true;
+          existing.is_demo = false;
+          existing.updated_at = new Date().toISOString();
+          updated++;
+        } else {
+          const slugBase = slugify(`${nombre}-${marca}`);
+          const slug = memProductos.some((p) => p.slug === slugBase)
+            ? `${slugBase}-${Date.now().toString().slice(-4)}-${i}`
+            : slugBase;
+          memProductos.unshift({
+            id: randomUUID(),
+            sku,
+            slug,
+            nombre,
+            marca,
+            categoria_id: cat.id,
+            categoria_nombre: cat.nombre,
+            categoria_slug: cat.slug,
+            descripcion: descripcion || 'Electrodoméstico con garantía oficial y envío asegurado a todo el país.',
+            imagen_url:
+              imagenUrl ||
+              'https://images.unsplash.com/photo-1584568694244-14fbdf83bd30?auto=format&fit=crop&w=900&q=80',
+            costo_proveedor: costoProv,
+            stock_actual: stock,
+            stock_minimo: 2,
+            precio_lista_web: precioLista,
+            precio_contado: precioContado,
+            precio_mercadolibre: calc.precio_mercadolibre,
+            activo: true,
+            destacado: false,
+            is_demo: false,
+            meli_item_id: null,
+            meli_status: 'not_published',
+            meli_permalink: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          });
+          created++;
+        }
+        continue;
+      }
+
+      const existingRes = await query('SELECT id, imagen_url, descripcion FROM productos WHERE LOWER(sku) = LOWER($1) LIMIT 1', [
+        sku,
+      ]);
+      if (existingRes.rows.length > 0) {
+        const ex = existingRes.rows[0];
+        await query(
+          `UPDATE productos
+           SET nombre = $1,
+               marca = $2,
+               categoria_id = $3,
+               precio_lista_web = $4,
+               precio_contado = $5,
+               precio_mercadolibre = $6,
+               stock_actual = $7,
+               imagen_url = $8,
+               descripcion = $9,
+               activo = TRUE,
+               is_demo = FALSE,
+               updated_at = NOW()
+           WHERE id = $10`,
+          [
+            nombre,
+            marca,
+            cat.id,
+            precioLista,
+            precioContado,
+            calc.precio_mercadolibre,
+            stock,
+            imagenUrl || ex.imagen_url,
+            descripcion || ex.descripcion,
+            ex.id,
+          ]
+        );
+        updated++;
+      } else {
+        const slugBase = slugify(`${nombre}-${marca}`);
+        const slugCheck = await query('SELECT 1 FROM productos WHERE slug = $1 LIMIT 1', [slugBase]);
+        const finalSlug = slugCheck.rows.length > 0 ? `${slugBase}-${Date.now().toString().slice(-4)}-${i}` : slugBase;
+        await query(
+          `INSERT INTO productos (
+            sku, slug, nombre, marca, categoria_id, descripcion, imagen_url,
+            costo_proveedor, stock_actual, stock_minimo,
+            precio_lista_web, precio_contado, precio_mercadolibre,
+            activo, destacado, is_demo
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,2,$10,$11,$12,TRUE,FALSE,FALSE)`,
+          [
+            sku,
+            finalSlug,
+            nombre,
+            marca,
+            cat.id,
+            descripcion || 'Electrodoméstico con garantía oficial y envío asegurado a todo el país.',
+            imagenUrl || 'https://images.unsplash.com/photo-1584568694244-14fbdf83bd30?auto=format&fit=crop&w=900&q=80',
+            costoProv,
+            stock,
+            precioLista,
+            precioContado,
+            calc.precio_mercadolibre,
+          ]
+        );
+        created++;
+      }
+    } catch (err) {
+      errors.push({ index: i + 1, sku, error: err?.message || 'Error al guardar' });
+    }
+  }
+
+  return { ok: true, created, updated, errors };
 }

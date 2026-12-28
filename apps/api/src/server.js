@@ -242,6 +242,22 @@ app.put('/api/config', { preHandler: requireGerente }, async (req) => {
   return repo.updateConfig(req.body || {});
 });
 
+// Datos de contacto de la tienda (editable desde Gerencia/NOC)
+app.get('/api/settings', async () => repo.getStoreSettings());
+
+app.put('/api/settings', { preHandler: requireGerente }, async (req) => {
+  return repo.updateStoreSettings(req.body || {});
+});
+
+// Importación masiva / upsert de catálogo por SKU (CSV)
+app.post('/api/products/import', { preHandler: requireGerente }, async (req, reply) => {
+  const items = req.body?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return reply.code(400).send({ error: 'Enviá un listado válido de productos para importar.' });
+  }
+  return repo.importProductos(items);
+});
+
 // Categorías
 app.get('/api/categorias', async () => repo.getCategorias());
 

@@ -248,3 +248,17 @@ UPDATE productos
 SET is_demo = TRUE
 WHERE sku IN ('HH-HEL-001', 'HH-LAV-002', 'HH-COC-003', 'HH-AIR-004', 'HH-MIC-005', 'HH-TV-006')
   AND is_demo = FALSE;
+
+-- 9. DATOS DE CONTACTO DE LA TIENDA (Editable desde Gerencia/NOC)
+CREATE TABLE IF NOT EXISTS store_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  sales_phone TEXT NOT NULL DEFAULT '+54 9 11 3171-7941',
+  admin_phone TEXT NOT NULL DEFAULT '+54 9 11 6689-6008',
+  contact_email TEXT NOT NULL DEFAULT 'nexoraone@nexativanews.com.ar',
+  whatsapp_number TEXT NOT NULL DEFAULT '5491131717941',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO store_settings (id, sales_phone, admin_phone, contact_email, whatsapp_number)
+VALUES (1, '+54 9 11 3171-7941', '+54 9 11 6689-6008', 'nexoraone@nexativanews.com.ar', '5491131717941')
+ON CONFLICT (id) DO NOTHING;

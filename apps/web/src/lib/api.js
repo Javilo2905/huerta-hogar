@@ -46,10 +46,11 @@ export async function apiFetch(path, options = {}) {
   return res.json();
 }
 
-export function buildNoraWhatsAppUrl(producto = null, cp = '') {
+export function buildNoraWhatsAppUrl(producto = null, cp = '', phoneOverride = '') {
+  const phone = String(phoneOverride || NORA_WHATSAPP).replace(/\D/g, '') || NORA_WHATSAPP;
   if (!producto) {
     const msg = 'Hola Nora! Quiero consultar por electrodomésticos en Huerta Hogar.';
-    return `https://wa.me/${NORA_WHATSAPP}?text=${encodeURIComponent(msg)}`;
+    return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
   }
   const cpText = cp ? `\n• Código Postal: ${cp}` : '';
   const msg =
@@ -58,7 +59,7 @@ export function buildNoraWhatsAppUrl(producto = null, cp = '') {
     `• Lista / Cuotas: ${formatARS(producto.precio_lista_web)}\n` +
     `• Link: https://${SHORT_DOMAIN}/p/${producto.slug}${cpText}\n` +
     `¿Tienen stock para envío?`;
-  return `https://wa.me/${NORA_WHATSAPP}?text=${encodeURIComponent(msg)}`;
+  return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
 }
 
 /**
@@ -72,7 +73,7 @@ export function simularEnvioPorCP(cpRaw) {
 
   if (cp >= 1000 && cp <= 1499) {
     return {
-      zona: 'CABA — Flete propio Huerta Hogar',
+      zona: 'CABA — Envío coordinado Huerta Hogar',
       demora: 'Entrega en 24 a 48 hs hábiles',
       costo: 18000,
       tipo: 'propio',
@@ -80,7 +81,7 @@ export function simularEnvioPorCP(cpRaw) {
   }
   if (cp >= 1600 && cp <= 1899) {
     return {
-      zona: 'GBA — Flete propio Huerta Hogar',
+      zona: 'GBA — Envío coordinado Huerta Hogar',
       demora: 'Entrega en 24 a 72 hs hábiles',
       costo: 24000,
       tipo: 'propio',

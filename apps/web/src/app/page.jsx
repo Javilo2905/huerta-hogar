@@ -73,7 +73,7 @@ export default function StorefrontPage() {
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1.5">
               <Truck className="w-4 h-4 text-[#0B1F3A]" />
-              Flete propio CABA/GBA y envíos a todo el país
+              Envíos asegurados a todo el país
             </span>
             <span className="hidden md:flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#0B1F3A]" />
