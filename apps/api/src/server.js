@@ -109,9 +109,11 @@ function getConfiguredUsers() {
 
 function signAuthToken(user) {
   const nowSec = Math.floor(Date.now() / 1000);
+  const identifier = user.username || user.email;
   const payload = {
-    sub: user.email,
-    nombre: user.nombre,
+    sub: identifier,
+    username: user.username || user.email,
+    nombre: user.nombre || identifier,
     role: user.role,
     iat: nowSec,
     exp: nowSec + TOKEN_TTL_SECONDS,
@@ -134,6 +136,7 @@ function verifyAuthToken(token) {
     if (!payload?.exp || Math.floor(Date.now() / 1000) >= payload.exp) return null;
     if (!payload?.sub || !payload?.role) return null;
     return {
+      username: payload.username || payload.sub,
       email: payload.sub,
       nombre: payload.nombre || payload.sub,
       role: payload.role,
@@ -167,26 +170,59 @@ const requireGerente = requireRoles(['gerente']);
 const requireStaff = requireRoles(['vendedor', 'gerente']);
 
 app.post('/api/auth/login', async (req, reply) => {
-  const { email, password } = req.body || {};
-  const users = getConfiguredUsers();
-  if (users.length === 0) {
-    return reply.code(503).send({
-      error: 'Credenciales de administración no configuradas en el servidor (.env)',
-    });
+  const { username, email, password } = req.body || {};
+  const loginId = String(username ?? email ?? '').trim();
+  if (!loginId || !password) {
+    return reply.code(400).send({ error: 'Ingresá nombre de operador y clave' });
   }
 
-  const normalizedEmail = String(email || '').trim().toLowerCase();
-  const user = users.find(
-    (u) => u.email.toLowerCase() === normalizedEmail && verifyPassword(password, u.password, u.passwordHash)
-  );
-  if (!user) {
-    return reply.code(401).send({ error: 'Usuario o contraseña incorrectos' });
+  // 1. Autenticar contra tabla operadores (username + scrypt hash)
+  const op = await repo.authenticateOperador(loginId, password);
+  if (op) {
+    const token = signAuthToken(op);
+    return {
+      token,
+      user: { username: op.username, nombre: op.nombre, role: op.role },
+    };
   }
-  const token = signAuthToken(user);
-  return {
-    token,
-    user: { email: user.email, nombre: user.nombre, role: user.role },
-  };
+
+  // 2. Fallback opcional a credenciales .env (ADMIN_EMAIL / SALES_EMAIL)
+  const users = getConfiguredUsers();
+  const normalizedId = loginId.toLowerCase();
+  const envUser = users.find(
+    (u) => u.email.toLowerCase() === normalizedId && verifyPassword(password, u.password, u.passwordHash)
+  );
+  if (envUser) {
+    const token = signAuthToken({ username: envUser.email, nombre: envUser.nombre, role: envUser.role });
+    return {
+      token,
+      user: { username: envUser.email, nombre: envUser.nombre, role: envUser.role },
+    };
+  }
+
+  return reply.code(401).send({ error: 'Operador o clave incorrectos' });
+});
+
+// CRUD de Operadores (protegido para Gerente)
+app.get('/api/operadores', { preHandler: requireGerente }, async () => repo.getOperadores());
+
+app.post('/api/operadores', { preHandler: requireGerente }, async (req, reply) => {
+  try {
+    const nuevo = await repo.createOperador(req.body || {});
+    return reply.code(201).send(nuevo);
+  } catch (err) {
+    return reply.code(400).send({ error: err?.message || 'No se pudo crear el operador' });
+  }
+});
+
+app.patch('/api/operadores/:id', { preHandler: requireGerente }, async (req, reply) => {
+  try {
+    const updated = await repo.updateOperador(req.params.id, req.body || {}, req.user);
+    if (!updated) return reply.code(404).send({ error: 'Operador no encontrado' });
+    return updated;
+  } catch (err) {
+    return reply.code(400).send({ error: err?.message || 'No se pudo actualizar el operador' });
+  }
 });
 
 app.get('/api/auth/me', async (req, reply) => {

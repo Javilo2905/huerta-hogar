@@ -10,7 +10,7 @@ import { setAdminSession } from '../../../lib/auth';
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [cargando, setCargando] = useState(false);
@@ -22,7 +22,7 @@ export default function AdminLoginPage() {
     try {
       const data = await apiFetch('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
       setAdminSession(data);
       if (data.user.role === 'gerente') {
@@ -65,19 +65,20 @@ export default function AdminLoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-bold text-[#0B1F3A] mb-1">Correo electrónico</label>
+            <label className="block text-xs font-bold text-[#0B1F3A] mb-1">Nombre de operador</label>
             <input
               required
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="usuario@huertahogar.com.ar"
+              type="text"
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Ej: usuario1"
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-[#0B1F3A] mb-1">Contraseña</label>
+            <label className="block text-xs font-bold text-[#0B1F3A] mb-1">Contraseña / Clave</label>
             <input
               required
               type="password"

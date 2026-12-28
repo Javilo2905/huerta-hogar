@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { isDbEnabled, query, verifyDbConnection } from './db.js';
 import { calcularTriplePrecio, roundARS, slugify } from './pricing.js';
 import {
@@ -12,6 +12,43 @@ import {
 import { calcularEnvioCP } from '../../../packages/nora-bridge/index.js';
 
 let useDb = false;
+
+export function hashPasswordScrypt(password) {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+export function verifyPasswordScrypt(password, storedHash) {
+  if (!storedHash || !String(storedHash).startsWith('scrypt:')) return false;
+  const parts = String(storedHash).split(':');
+  if (parts.length !== 3) return false;
+  const [, salt, hexHash] = parts;
+  const derived = scryptSync(String(password || ''), salt, 64);
+  const expected = Buffer.from(hexHash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return timingSafeEqual(derived, expected);
+}
+
+function normalizeRole(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'gerente' || r === 'admin') return 'gerente';
+  return 'vendedor';
+}
+
+const memOperadores = [
+  {
+    id: 'op-usuario1',
+    username: 'usuario1',
+    email: null,
+    password_hash: hashPasswordScrypt('1111'),
+    nombre: 'usuario1',
+    role: 'gerente',
+    activo: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  },
+];
 
 const memStoreSettings = {
   sales_phone: '+54 9 11 3171-7941',
@@ -102,6 +139,30 @@ export async function initStorage(logger) {
 
 async function ensureSeedIfEmpty(logger) {
   try {
+    // Asegurar tabla operadores y seed inicial usuario1 / 1111 (gerente)
+    await query(`
+      CREATE TABLE IF NOT EXISTS operadores (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        username TEXT NOT NULL UNIQUE,
+        email TEXT,
+        password_hash TEXT NOT NULL,
+        nombre TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'vendedor' CHECK (role IN ('vendedor', 'gerente')),
+        activo BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const u1Res = await query('SELECT id FROM operadores WHERE LOWER(username) = LOWER($1) LIMIT 1', ['usuario1']);
+    if (u1Res.rows.length === 0) {
+      await query(
+        `INSERT INTO operadores (username, email, password_hash, nombre, role, activo)
+         VALUES ($1, NULL, $2, $3, 'gerente', TRUE)
+         ON CONFLICT (username) DO NOTHING`,
+        ['usuario1', hashPasswordScrypt('1111'), 'usuario1']
+      );
+    }
+
     // Asegurar tabla store_settings automáticamente en Neon/PostgreSQL
     await query(`
       CREATE TABLE IF NOT EXISTS store_settings (
@@ -1417,4 +1478,135 @@ export async function importProductos(items = []) {
   }
 
   return { ok: true, created, updated, errors };
+}
+
+// ============================================================================
+// OPERADORES / USUARIOS INTERNOS (username + scrypt hash, sin correo)
+// ============================================================================
+function mapOperadorPublic(row) {
+  return {
+    id: row.id,
+    username: row.username,
+    nombre: row.nombre || row.username,
+    role: row.role,
+    activo: Boolean(row.activo),
+    created_at: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+export async function authenticateOperador(usernameRaw, password) {
+  const username = String(usernameRaw || '').trim().toLowerCase();
+  if (!username || !password) return null;
+
+  if (!useDb) {
+    const op = memOperadores.find((o) => o.username.toLowerCase() === username);
+    if (!op || !op.activo) return null;
+    if (!verifyPasswordScrypt(password, op.password_hash)) return null;
+    return mapOperadorPublic(op);
+  }
+
+  const res = await query('SELECT * FROM operadores WHERE LOWER(username) = LOWER($1) LIMIT 1', [username]);
+  const op = res.rows[0];
+  if (!op || !op.activo) return null;
+  if (!verifyPasswordScrypt(password, op.password_hash)) return null;
+  return mapOperadorPublic(op);
+}
+
+export async function getOperadores() {
+  if (!useDb) {
+    return memOperadores.map(mapOperadorPublic);
+  }
+  const res = await query('SELECT * FROM operadores ORDER BY created_at ASC');
+  return res.rows.map(mapOperadorPublic);
+}
+
+export async function createOperador({ username, password, role }) {
+  const cleanUser = String(username || '').trim();
+  if (!cleanUser || !password || String(password).length < 4) {
+    throw new Error('Ingresá un nombre de operador y una clave de al menos 4 caracteres.');
+  }
+  const normRole = normalizeRole(role);
+  const hash = hashPasswordScrypt(password);
+
+  if (!useDb) {
+    if (memOperadores.some((o) => o.username.toLowerCase() === cleanUser.toLowerCase())) {
+      throw new Error(`El operador "${cleanUser}" ya existe.`);
+    }
+    const nuevo = {
+      id: randomUUID(),
+      username: cleanUser,
+      email: null,
+      password_hash: hash,
+      nombre: cleanUser,
+      role: normRole,
+      activo: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    memOperadores.push(nuevo);
+    return mapOperadorPublic(nuevo);
+  }
+
+  const exists = await query('SELECT 1 FROM operadores WHERE LOWER(username) = LOWER($1) LIMIT 1', [cleanUser]);
+  if (exists.rows.length > 0) {
+    throw new Error(`El operador "${cleanUser}" ya existe.`);
+  }
+
+  const res = await query(
+    `INSERT INTO operadores (username, email, password_hash, nombre, role, activo)
+     VALUES ($1, NULL, $2, $3, $4, TRUE)
+     RETURNING *`,
+    [cleanUser, hash, cleanUser, normRole]
+  );
+  return mapOperadorPublic(res.rows[0]);
+}
+
+export async function updateOperador(id, body = {}, currentUser = null) {
+  if (!useDb) {
+    const op = memOperadores.find((o) => o.id === id);
+    if (!op) return null;
+    if (
+      body.activo === false &&
+      currentUser?.username &&
+      op.username.toLowerCase() === currentUser.username.toLowerCase()
+    ) {
+      throw new Error('No podés desactivar tu propio usuario gerente.');
+    }
+    if (body.password && String(body.password).trim().length >= 4) {
+      op.password_hash = hashPasswordScrypt(String(body.password).trim());
+    }
+    if (typeof body.activo === 'boolean') op.activo = body.activo;
+    if (body.role) op.role = normalizeRole(body.role);
+    op.updated_at = new Date().toISOString();
+    return mapOperadorPublic(op);
+  }
+
+  const curRes = await query('SELECT * FROM operadores WHERE id::text = $1 LIMIT 1', [String(id)]);
+  if (curRes.rows.length === 0) return null;
+  const op = curRes.rows[0];
+
+  if (
+    body.activo === false &&
+    currentUser?.username &&
+    op.username.toLowerCase() === currentUser.username.toLowerCase()
+  ) {
+    throw new Error('No podés desactivar tu propio usuario gerente.');
+  }
+
+  const nextHash =
+    body.password && String(body.password).trim().length >= 4
+      ? hashPasswordScrypt(String(body.password).trim())
+      : op.password_hash;
+  const nextActivo = typeof body.activo === 'boolean' ? body.activo : op.activo;
+  const nextRole = body.role ? normalizeRole(body.role) : op.role;
+
+  const res = await query(
+    `UPDATE operadores
+     SET password_hash = $1, activo = $2, role = $3, updated_at = NOW()
+     WHERE id = $4
+     RETURNING *`,
+    [nextHash, nextActivo, nextRole, op.id]
+  );
+  return mapOperadorPublic(res.rows[0]);
 }

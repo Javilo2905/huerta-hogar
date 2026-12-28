@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import AdminGuard from '../../../components/AdminGuard';
 import CatalogImporter from '../../../components/CatalogImporter';
+import OperatorsManager from '../../../components/OperatorsManager';
 import { apiFetch, formatARS } from '../../../lib/api';
 import { getAdminSession } from '../../../lib/auth';
 
@@ -431,6 +432,9 @@ export default function AdminGerenciaPage() {
           categorias={categorias}
           onImported={cargar}
         />
+
+        {/* Usuarios y Operadores */}
+        <OperatorsManager />
 
         {/* Limpieza de Catálogo de Prueba (doble confirmación) */}
         {demoSummary && (

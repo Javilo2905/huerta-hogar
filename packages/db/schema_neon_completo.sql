@@ -262,3 +262,16 @@ CREATE TABLE IF NOT EXISTS store_settings (
 INSERT INTO store_settings (id, sales_phone, admin_phone, contact_email, whatsapp_number)
 VALUES (1, '+54 9 11 3171-7941', '+54 9 11 6689-6008', 'nexoraone@nexativanews.com.ar', '5491131717941')
 ON CONFLICT (id) DO NOTHING;
+
+-- 10. OPERADORES / USUARIOS INTERNOS (login por username + clave, sin correo)
+CREATE TABLE IF NOT EXISTS operadores (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username TEXT NOT NULL UNIQUE,
+  email TEXT,
+  password_hash TEXT NOT NULL,
+  nombre TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'vendedor' CHECK (role IN ('vendedor', 'gerente')),
+  activo BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
