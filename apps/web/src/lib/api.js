@@ -1,4 +1,4 @@
-export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').trim().replace(/\/+$/, '');
 export const NORA_WHATSAPP = process.env.NEXT_PUBLIC_NORA_WHATSAPP || '5491155550199';
 export const SHORT_DOMAIN = 'huertahogar.ar';
 
@@ -24,15 +24,21 @@ export async function apiFetch(path, options = {}) {
     }
   }
 
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeader,
-      ...(options.headers || {}),
-    },
-    cache: 'no-store',
-  });
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  let res;
+  try {
+    res = await fetch(`${API_URL}${normalizedPath}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeader,
+        ...(options.headers || {}),
+      },
+      cache: 'no-store',
+    });
+  } catch (err) {
+    throw new Error(`No se pudo conectar con la API (${API_URL}): ${err?.message || 'error de red o CORS'}`);
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Error de conexión con la API' }));
     throw new Error(err.error || `HTTP ${res.status}`);

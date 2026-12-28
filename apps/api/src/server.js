@@ -16,24 +16,34 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://huertahogar.com.ar',
   'https://www.huertahogar.com.ar',
   'https://huertahogar.ar',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
 ];
-if (process.env.NODE_ENV !== 'production') {
-  DEFAULT_ALLOWED_ORIGINS.push('http://localhost:3000');
-}
 
 const allowedOrigins = (
   process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
+    ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
     : DEFAULT_ALLOWED_ORIGINS
 );
 
+const VERCEL_ORIGIN_REGEX = /^https:\/\/([a-z0-9-]+\.)*vercel\.app$/i;
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const clean = origin.replace(/\/+$/, '');
+  if (allowedOrigins.includes(clean)) return true;
+  if (DEFAULT_ALLOWED_ORIGINS.includes(clean)) return true;
+  if (VERCEL_ORIGIN_REGEX.test(clean)) return true;
+  return false;
+}
+
 await app.register(cors, {
   origin(origin, cb) {
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (isOriginAllowed(origin)) {
       cb(null, true);
       return;
     }
-    cb(new Error('Origen no permitido por CORS'), false);
+    cb(new Error(`Origen no permitido por CORS: ${origin}`), false);
   },
   credentials: true,
 });
