@@ -38,7 +38,7 @@ export default function ProductDetailPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F8FA]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F7F8FA]">
       <Navbar />
 
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 flex-1">
@@ -74,9 +74,9 @@ export default function ProductDetailPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-6 flex flex-col gap-5">
-              <div className="bg-white rounded-2xl border border-[#E2E8F0] p-6">
-                <div className="flex items-center justify-between gap-2">
+            <div className="lg:col-span-6 flex flex-col gap-5 min-w-0">
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-[#FF6B00]">
                     {producto.marca} · {producto.categoria_nombre}
                   </span>
@@ -94,7 +94,7 @@ export default function ProductDetailPage() {
                   <div className="text-xs font-bold uppercase text-emerald-700">
                     Precio Contado / Transferencia ({config.descuento_contado_pct}% OFF)
                   </div>
-                  <div className="font-display font-extrabold text-4xl text-[#0B1F3A] mt-1">
+                  <div className="font-display font-extrabold text-3xl sm:text-4xl text-[#0B1F3A] mt-1 break-words">
                     {formatARS(producto.precio_contado)}
                   </div>
                   <div className="mt-3 pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -120,11 +120,11 @@ export default function ProductDetailPage() {
                       value={cp}
                       onChange={(e) => setCp(e.target.value)}
                       placeholder="Ej: 1425 (CABA), 1642 (GBA), 5000 (Córdoba)"
-                      className="flex-1 px-4 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
+                      className="flex-1 min-w-0 px-3.5 sm:px-4 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
                     />
                     <button
                       type="submit"
-                      className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] text-white font-semibold text-sm"
+                      className="shrink-0 px-4 sm:px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] text-white font-semibold text-sm"
                     >
                       Calcular
                     </button>

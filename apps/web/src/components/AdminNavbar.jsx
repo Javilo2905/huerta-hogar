@@ -23,9 +23,9 @@ export default function AdminNavbar({ user }) {
   }
 
   return (
-    <header className="sticky top-0 z-40 bg-[#0B1F3A] text-white border-b border-white/10">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 shrink-0">
+    <header className="sticky top-0 z-40 w-full max-w-full bg-[#0B1F3A] text-white border-b border-white/10">
+      <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <HuertaHogarLogo variant="light" compact />
           {user && (
             <span className="hidden sm:inline-block px-2.5 py-0.5 rounded-full bg-white/10 text-[11px] font-bold uppercase tracking-wider text-[#FF6B00]">

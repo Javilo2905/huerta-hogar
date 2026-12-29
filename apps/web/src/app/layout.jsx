@@ -7,9 +7,14 @@ export const metadata = {
   manifest: '/manifest.json',
 };
 
+export const viewport = {
+  width: 'device-width',
+  initialScale: 1,
+};
+
 export default function RootLayout({ children }) {
   return (
-    <html lang="es-AR">
+    <html lang="es-AR" className="overflow-x-clip">
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
@@ -18,7 +23,7 @@ export default function RootLayout({ children }) {
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen bg-[#F7F8FA] text-[#0F172A] antialiased">
+      <body className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F7F8FA] text-[#0F172A] antialiased">
         {children}
       </body>
     </html>

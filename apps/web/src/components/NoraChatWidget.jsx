@@ -166,25 +166,25 @@ export default function NoraChatWidget({ defaultProduct = null }) {
           type="button"
           onClick={() => setAbierto(true)}
           aria-label="Asesorarme con Nora"
-          className={`fixed bottom-5 right-5 z-50 flex items-center rounded-full bg-[#FF6B00] hover:bg-[#E55D00] text-white font-display font-bold text-sm shadow-xl transition-all duration-200 hover:scale-105 ${
-            compactoEnFooter ? 'p-1.5' : 'gap-2.5 pl-2.5 pr-5 py-2.5'
+          className={`fixed bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] flex items-center rounded-full bg-[#FF6B00] hover:bg-[#E55D00] text-white font-display font-bold text-xs sm:text-sm shadow-xl transition-all duration-200 hover:scale-105 ${
+            compactoEnFooter ? 'p-1.5' : 'gap-2 sm:gap-2.5 pl-2 pr-4 sm:pl-2.5 sm:pr-5 py-2 sm:py-2.5'
           }`}
         >
           <div className="relative shrink-0">
             <img
               src="/assets/avatars/nora-huerta-hogar.jpg"
               alt="Nora — Asesora de Huerta Hogar"
-              className="w-10 h-10 rounded-full object-cover border-2 border-white"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover border-2 border-white"
             />
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border border-white absolute bottom-0 right-0" />
           </div>
-          {!compactoEnFooter && <span>Asesorarme con Nora</span>}
+          {!compactoEnFooter && <span className="truncate">Asesorarme con Nora</span>}
         </button>
       )}
 
       {/* Ventana de Chat */}
       {abierto && (
-        <div className="fixed bottom-4 right-4 z-50 w-[calc(100vw-2rem)] sm:w-[390px] h-[540px] max-h-[82vh] bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-50 w-[calc(100vw-1.5rem)] max-w-sm sm:w-[390px] h-[540px] max-h-[82dvh] bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl flex flex-col overflow-hidden">
           {/* Header Nora */}
           <div className="bg-[#0B1F3A] text-white px-4 py-3.5 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
@@ -291,12 +291,12 @@ export default function NoraChatWidget({ defaultProduct = null }) {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Escribí tu consulta o Código Postal..."
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
+              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#0B1F3A]"
             />
             <button
               type="submit"
               disabled={enviando || !input.trim()}
-              className="p-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] disabled:bg-slate-300 text-white"
+              className="shrink-0 p-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] disabled:bg-slate-300 text-white"
             >
               <Send className="w-4 h-4" />
             </button>

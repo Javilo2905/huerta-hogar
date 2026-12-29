@@ -9,11 +9,11 @@ export default function HuertaHogarLogo({ variant = 'light', compact = false }) 
   const titleClass = isLight ? 'text-white' : 'text-[#0B1F3A]';
 
   return (
-    <div className="inline-flex items-center gap-2.5 select-none">
+    <div className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 max-w-full select-none">
       {!imgError ? (
         <div
           className={`rounded-xl bg-white p-1 border border-[#E2E8F0] shadow-sm overflow-hidden shrink-0 flex items-center justify-center ${
-            compact ? 'w-10 h-10' : 'w-11 h-11'
+            compact ? 'w-9 h-9 sm:w-10 sm:h-10' : 'w-9 h-9 sm:w-11 sm:h-11'
           }`}
         >
           <img
@@ -50,16 +50,16 @@ export default function HuertaHogarLogo({ variant = 'light', compact = false }) 
         </svg>
       )}
 
-      <div className="leading-tight">
+      <div className="leading-tight min-w-0">
         <span
-          className={`font-display font-extrabold tracking-tight block ${
-            compact ? 'text-base' : 'text-lg'
+          className={`font-display font-extrabold tracking-tight block truncate ${
+            compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
           } ${titleClass}`}
         >
           Huerta <span className="text-[#FF6B00]">Hogar</span>
         </span>
         {!compact && (
-          <span className={`text-[11px] font-medium block ${subTextClass}`}>
+          <span className={`hidden sm:block text-[11px] font-medium truncate ${subTextClass}`}>
             Electrodomésticos · Argentina
           </span>
         )}

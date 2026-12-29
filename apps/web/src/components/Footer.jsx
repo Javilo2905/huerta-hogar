@@ -38,8 +38,8 @@ export default function Footer() {
   const adminTel = settings.admin_phone.replace(/[^\d+]/g, '');
 
   return (
-    <footer id="public-footer" className="bg-white border-t border-[#E2E8F0] mt-12">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-12 gap-8">
+    <footer id="public-footer" className="w-full max-w-full bg-white border-t border-[#E2E8F0] mt-12 overflow-x-clip">
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-12 gap-8">
         <div className="md:col-span-4">
           <HuertaHogarLogo variant="dark" />
           <p className="mt-3 text-sm text-[#475569] leading-relaxed">
@@ -89,22 +89,22 @@ export default function Footer() {
             <li>
               <a
                 href={`mailto:${settings.contact_email}`}
-                className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
+                className="inline-flex items-center gap-2 max-w-full hover:text-[#FF6B00] transition-colors"
               >
                 <Mail className="w-4 h-4 text-[#0B1F3A] shrink-0" />
-                <span>{settings.contact_email}</span>
+                <span className="break-all">{settings.contact_email}</span>
               </a>
             </li>
           </ul>
         </div>
 
         {/* QR Nexora Store */}
-        <div className="md:col-span-2 flex flex-col items-start md:items-end justify-between">
+        <div className="md:col-span-2 flex flex-col items-center md:items-end justify-between">
           <a
             href={NEXORA_STORE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="group flex flex-col items-center p-2.5 rounded-2xl border border-[#E2E8F0] bg-[#F7F8FA] hover:border-[#FF6B00] transition-colors"
+            className="group flex flex-col items-center p-2.5 rounded-2xl border border-[#E2E8F0] bg-[#F7F8FA] hover:border-[#FF6B00] transition-colors max-w-full"
           >
             {qrUrl ? (
               <img
@@ -127,20 +127,20 @@ export default function Footer() {
 
       {/* Bloque inferior institucional con margen extra para no superponerse con Nora */}
       <div className="border-t border-[#E2E8F0] bg-[#F7F8FA]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-24 sm:pb-20 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#475569]">
-          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1">
-            <span className="font-semibold text-[#0B1F3A]">
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 pb-24 sm:pb-20 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#475569] text-center sm:text-left">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 max-w-full">
+            <span className="font-semibold text-[#0B1F3A] break-words">
               Huerta Hogar (huertahogar.com.ar · huertahogar.ar)
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <a
               href={`mailto:${settings.contact_email}`}
-              className="hover:text-[#FF6B00] font-medium transition-colors"
+              className="hover:text-[#FF6B00] font-medium transition-colors break-all"
             >
               {settings.contact_email}
             </a>
           </div>
-          <div className="text-center sm:text-right text-[#64748B]">
+          <div className="text-center sm:text-right text-[#64748B] break-words">
             © 2026 Nexora One · Asistente Nora — Todos los derechos reservados.
           </div>
         </div>

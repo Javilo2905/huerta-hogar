@@ -14,9 +14,9 @@ export default function Navbar({
   }
 
   return (
-    <header className="sticky top-0 z-40 bg-[#0B1F3A] text-white border-b border-white/10 shadow-sm">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        <Link href="/" className="shrink-0">
+    <header className="sticky top-0 z-40 w-full max-w-full bg-[#0B1F3A] text-white border-b border-white/10 shadow-sm">
+      <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+        <Link href="/" className="min-w-0 shrink">
           <HuertaHogarLogo variant="light" />
         </Link>
 
@@ -64,10 +64,11 @@ export default function Navbar({
           <button
             type="button"
             onClick={abrirNora}
-            className="flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white font-display font-bold text-xs sm:text-sm transition-colors"
+            className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white font-display font-bold text-xs sm:text-sm transition-colors"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>Hablar con Nora</span>
+            <span className="hidden sm:inline">Hablar con Nora</span>
+            <span className="sm:hidden">Nora</span>
           </button>
         </div>
       </div>

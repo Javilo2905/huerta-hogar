@@ -58,7 +58,7 @@ export default function StorefrontPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F8FA]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F7F8FA]">
       <Navbar busqueda={busqueda} onBusquedaChange={setBusqueda} />
 
       {/* Barra de confianza retail */}
@@ -113,7 +113,7 @@ export default function StorefrontPage() {
 
       {/* Catálogo y filtros */}
       <main id="catalogo" className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1">
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-6">
+        <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-2 mb-6">
           <button
             onClick={() => setCategoriaActiva('todas')}
             className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap border transition-colors ${
@@ -204,20 +204,20 @@ export default function StorefrontPage() {
                       </div>
                     </div>
 
-                    <div className="mt-5 grid grid-cols-2 gap-2.5">
+                    <div className="mt-5 grid grid-cols-2 gap-2">
                       <Link
                         href={`/producto/${prod.slug}`}
-                        className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] font-semibold text-sm hover:bg-[#0B1F3A] hover:text-white transition-colors"
+                        className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl border border-[#0B1F3A] text-[#0B1F3A] font-semibold text-xs sm:text-sm hover:bg-[#0B1F3A] hover:text-white transition-colors"
                       >
                         Ver ficha
-                        <ArrowRight className="w-4 h-4" />
+                        <ArrowRight className="w-4 h-4 shrink-0" />
                       </Link>
                       <button
                         type="button"
                         onClick={() => consultarConNora(prod)}
-                        className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white font-semibold text-sm transition-colors"
+                        className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white font-semibold text-xs sm:text-sm transition-colors"
                       >
-                        <MessageCircle className="w-4 h-4" />
+                        <MessageCircle className="w-4 h-4 shrink-0" />
                         Con Nora
                       </button>
                     </div>
