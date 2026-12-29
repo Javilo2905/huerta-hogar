@@ -37,19 +37,26 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'http://127.0.0.1:3000',
 ];
 
-const allowedOrigins = (
-  process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
-    : DEFAULT_ALLOWED_ORIGINS
+const envOriginsRaw = [process.env.ALLOWED_ORIGINS, process.env.CORS_ORIGIN]
+  .filter(Boolean)
+  .join(',');
+
+const allowedOrigins = Array.from(
+  new Set([
+    ...DEFAULT_ALLOWED_ORIGINS,
+    ...envOriginsRaw
+      .split(',')
+      .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
+      .filter(Boolean),
+  ])
 );
 
 const VERCEL_ORIGIN_REGEX = /^https:\/\/([a-z0-9-]+\.)*vercel\.app$/i;
 
 function isOriginAllowed(origin) {
   if (!origin) return true;
-  const clean = origin.replace(/\/+$/, '');
+  const clean = origin.trim().toLowerCase().replace(/\/+$/, '');
   if (allowedOrigins.includes(clean)) return true;
-  if (DEFAULT_ALLOWED_ORIGINS.includes(clean)) return true;
   if (VERCEL_ORIGIN_REGEX.test(clean)) return true;
   return false;
 }
@@ -62,7 +69,12 @@ await app.register(cors, {
     }
     cb(new Error(`Origen no permitido por CORS: ${origin}`), false);
   },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'Origin', 'X-Requested-With'],
   credentials: true,
+  preflight: true,
+  strictPreflight: false,
+  optionsSuccessStatus: 204,
 });
 
 // Healthcheck liviano (sin consultas pesadas a DB)
