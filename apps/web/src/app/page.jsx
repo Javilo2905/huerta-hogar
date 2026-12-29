@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Search, Truck, ShieldCheck, MessageCircle, Tag, ArrowRight, RefreshCw } from 'lucide-react';
 import Navbar from '../components/Navbar';
+import MobileAppInstallBanner from '../components/MobileAppInstallBanner';
 import Footer from '../components/Footer';
 import NoraChatWidget from '../components/NoraChatWidget';
 import { apiFetch, formatARS } from '../lib/api';
@@ -101,6 +102,7 @@ export default function StorefrontPage() {
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F7F8FA]">
       <Navbar busqueda={busqueda} onBusquedaChange={setBusqueda} />
+      <MobileAppInstallBanner />
 
       {/* Barra de confianza retail */}
       <div className="bg-white border-b border-[#E2E8F0]">
