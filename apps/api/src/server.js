@@ -28,9 +28,11 @@ app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, 
 });
 
 const DEFAULT_ALLOWED_ORIGINS = [
+  'https://huertahogar.ar',
+  'https://www.huertahogar.ar',
   'https://huertahogar.com.ar',
   'https://www.huertahogar.com.ar',
-  'https://huertahogar.ar',
+  'https://huerta-hogar.vercel.app',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
 ];
@@ -63,14 +65,17 @@ await app.register(cors, {
   credentials: true,
 });
 
-// Healthcheck
-app.get('/health', async () => ({
+// Healthcheck liviano (sin consultas pesadas a DB)
+const healthPayload = () => ({
   status: 'ok',
   service: 'huerta-hogar-api',
   storage: repo.isUsingDatabase() ? 'postgresql' : 'memory-fallback',
   currency: 'ARS',
   timestamp: new Date().toISOString(),
-}));
+});
+
+app.get('/health', async () => healthPayload());
+app.get('/api/health', async () => healthPayload());
 
 // ============================================================================
 // AUTENTICACIÓN POR ROLES (HMAC-SHA256 con expiración + credenciales por .env)

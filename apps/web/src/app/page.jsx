@@ -1,12 +1,41 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Search, Truck, ShieldCheck, MessageCircle, Tag, ArrowRight } from 'lucide-react';
+import { Search, Truck, ShieldCheck, MessageCircle, Tag, ArrowRight, RefreshCw } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import NoraChatWidget from '../components/NoraChatWidget';
 import { apiFetch, formatARS } from '../lib/api';
+
+const CATALOG_CACHE_KEY = 'hh_catalog_cache_v1';
+const CATALOG_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function readCatalogCache() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.savedAt || Date.now() - parsed.savedAt > CATALOG_CACHE_TTL_MS) return null;
+    if (!Array.isArray(parsed.productos)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCatalogCache(data) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      CATALOG_CACHE_KEY,
+      JSON.stringify({ ...data, savedAt: Date.now() })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export default function StorefrontPage() {
   const [productos, setProductos] = useState([]);
@@ -15,32 +44,44 @@ export default function StorefrontPage() {
   const [categoriaActiva, setCategoriaActiva] = useState('todas');
   const [busqueda, setBusqueda] = useState('');
   const [cargando, setCargando] = useState(true);
-  const [error, setError] = useState('');
+  const [sincronizando, setSincronizando] = useState(false);
+  const [errorSync, setErrorSync] = useState(false);
+
+  const cargarCatalogo = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setCargando(true);
+    setSincronizando(true);
+    setErrorSync(false);
+    try {
+      const [prods, cats, cfg] = await Promise.all([
+        apiFetch('/api/productos', { retries: 2, retryDelayMs: 2000 }),
+        apiFetch('/api/categorias', { retries: 2, retryDelayMs: 2000 }),
+        apiFetch('/api/config', { retries: 2, retryDelayMs: 2000 }),
+      ]);
+      setProductos(prods);
+      setCategorias(cats);
+      setConfig(cfg);
+      writeCatalogCache({ productos: prods, categorias: cats, config: cfg });
+      setErrorSync(false);
+    } catch {
+      setErrorSync(true);
+    } finally {
+      setCargando(false);
+      setSincronizando(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let mounted = true;
-    async function cargar() {
-      try {
-        const [prods, cats, cfg] = await Promise.all([
-          apiFetch('/api/productos'),
-          apiFetch('/api/categorias'),
-          apiFetch('/api/config'),
-        ]);
-        if (!mounted) return;
-        setProductos(prods);
-        setCategorias(cats);
-        setConfig(cfg);
-      } catch (e) {
-        if (mounted) setError(e.message);
-      } finally {
-        if (mounted) setCargando(false);
-      }
+    const cached = readCatalogCache();
+    if (cached && cached.productos.length > 0) {
+      setProductos(cached.productos);
+      if (Array.isArray(cached.categorias)) setCategorias(cached.categorias);
+      if (cached.config) setConfig(cached.config);
+      setCargando(false);
+      cargarCatalogo({ silent: true });
+    } else {
+      cargarCatalogo({ silent: false });
     }
-    cargar();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+  }, [cargarCatalogo]);
 
   const filtrados = productos.filter((p) => {
     const matchCat = categoriaActiva === 'todas' || p.categoria_slug === categoriaActiva;
@@ -139,9 +180,25 @@ export default function StorefrontPage() {
           ))}
         </div>
 
-        {error && (
-          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm mb-6">
-            No pudimos conectar con el catálogo ({error}).
+        {(sincronizando || errorSync) && (
+          <div className="px-4 py-2.5 rounded-xl bg-slate-100 border border-[#E2E8F0] text-[#475569] text-xs sm:text-sm mb-6 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <RefreshCw className={`w-3.5 h-3.5 text-[#0B1F3A] shrink-0 ${sincronizando ? 'animate-spin' : ''}`} />
+              {sincronizando
+                ? 'Sincronizando catálogo...'
+                : productos.length > 0
+                  ? 'Mostrando catálogo guardado · No se pudo actualizar en este momento.'
+                  : 'Sincronizando catálogo... El servidor está iniciando, podés reintentar en unos segundos.'}
+            </span>
+            {!sincronizando && (
+              <button
+                type="button"
+                onClick={() => cargarCatalogo({ silent: productos.length > 0 })}
+                className="px-3 py-1 rounded-lg bg-[#0B1F3A] hover:bg-[#132F57] text-white text-xs font-semibold transition-colors"
+              >
+                Reintentar
+              </button>
+            )}
           </div>
         )}
 

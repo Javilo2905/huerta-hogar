@@ -15,7 +15,7 @@ services:
       - key: SHORT_DOMAIN
         value: https://huertahogar.ar
       - key: ALLOWED_ORIGINS
-        value: https://huertahogar.com.ar,https://www.huertahogar.com.ar,https://huertahogar.ar
+        value: https://huertahogar.ar,https://www.huertahogar.ar,https://huertahogar.com.ar,https://www.huertahogar.com.ar,https://huerta-hogar.vercel.app
       - key: DATABASE_URL
         sync: false
       - key: AUTH_SECRET

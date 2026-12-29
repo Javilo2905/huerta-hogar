@@ -1,6 +1,27 @@
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').trim().replace(/\/+$/, '');
+const DEFAULT_PROD_API_URL = 'https://huerta-hogar-api.onrender.com';
+
+function normalizeApiUrl(raw) {
+  const fallback = process.env.NODE_ENV === 'production' ? DEFAULT_PROD_API_URL : 'http://localhost:4000';
+  const cleaned = String(raw || fallback)
+    .trim()
+    .replace(/^https\/\//i, 'https://')
+    .replace(/^http\/\//i, 'http://')
+    .replace(/\/+$/, '');
+  return cleaned || fallback;
+}
+
+export const API_URL = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL);
 export const NORA_WHATSAPP = process.env.NEXT_PUBLIC_NORA_WHATSAPP || '5491155550199';
 export const SHORT_DOMAIN = 'huertahogar.ar';
+
+const DEFAULT_TIMEOUT_MS = 20000;
+const DEFAULT_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 2500;
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function formatARS(value) {
   return new Intl.NumberFormat('es-AR', {
@@ -25,26 +46,61 @@ export async function apiFetch(path, options = {}) {
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const hasBody = options.body !== undefined && options.body !== null;
-  let res;
-  try {
-    res = await fetch(`${API_URL}${normalizedPath}`, {
-      ...options,
-      headers: {
-        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-        ...authHeader,
-        ...(options.headers || {}),
-      },
-      cache: 'no-store',
-    });
-  } catch (err) {
-    throw new Error(`No se pudo conectar con la API (${API_URL}): ${err?.message || 'error de red o CORS'}`);
+  const {
+    retries = DEFAULT_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    ...fetchOptions
+  } = options;
+
+  const hasBody = fetchOptions.body !== undefined && fetchOptions.body !== null;
+  let lastError;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(`${API_URL}${normalizedPath}`, {
+        ...fetchOptions,
+        signal: fetchOptions.signal || controller.signal,
+        headers: {
+          ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+          ...authHeader,
+          ...(fetchOptions.headers || {}),
+        },
+        cache: 'no-store',
+      });
+      clearTimeout(timer);
+
+      if (!res.ok) {
+        if (RETRYABLE_STATUS.has(res.status) && attempt < retries) {
+          await sleep(retryDelayMs);
+          continue;
+        }
+        const err = await res.json().catch(() => ({ error: 'Error de conexión con la API' }));
+        throw new Error(err.error || err.message || `HTTP ${res.status}`);
+      }
+      return res.json();
+    } catch (err) {
+      clearTimeout(timer);
+      const isAbort = err?.name === 'AbortError';
+      const isNetworkError = isAbort || err instanceof TypeError || /failed to fetch|network|load failed/i.test(err?.message || '');
+      lastError = isAbort
+        ? new Error(`Tiempo de espera agotado al conectar con la API (${API_URL})`)
+        : isNetworkError
+          ? new Error(`No se pudo conectar con la API (${API_URL}): ${err?.message || 'error de red o CORS'}`)
+          : err;
+
+      if (isNetworkError && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw lastError;
+    }
   }
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Error de conexión con la API' }));
-    throw new Error(err.error || err.message || `HTTP ${res.status}`);
-  }
-  return res.json();
+
+  throw lastError || new Error(`No se pudo conectar con la API (${API_URL})`);
 }
 
 export function buildNoraWhatsAppUrl(producto = null, cp = '', phoneOverride = '') {

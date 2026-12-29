@@ -1,8 +1,44 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { MessageCircle, X, Send, CheckCircle2, Sparkles } from 'lucide-react';
+import { MessageCircle, X, Send, CheckCircle2, Sparkles, RefreshCw } from 'lucide-react';
 import { apiFetch, buildNoraWhatsAppUrl, formatARS } from '../lib/api';
+
+const NORA_CACHE_KEY = 'hh_nora_chat_v1';
+const NORA_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const INITIAL_NORA_MESSAGES = [
+  {
+    role: 'nora',
+    text: '¡Hola! Soy **Nora**, tu asesora de ventas en **Huerta Hogar** 👋\nContame qué electrodoméstico buscás o pasame tu **Código Postal** y te armo el mejor precio contado o en cuotas.',
+    quickReplies: ['Heladera No Frost', 'Lavarropas Inverter', 'Aire Split 3500W', '¿Cómo son los envíos?'],
+  },
+];
+
+function readNoraCache() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(NORA_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.savedAt || Date.now() - parsed.savedAt > NORA_CACHE_TTL_MS) return null;
+    if (!Array.isArray(parsed.mensajes) || parsed.mensajes.length === 0) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeNoraCache(data) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      NORA_CACHE_KEY,
+      JSON.stringify({ ...data, savedAt: Date.now() })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export default function NoraChatWidget({ defaultProduct = null }) {
   const [abierto, setAbierto] = useState(false);
@@ -14,15 +50,21 @@ export default function NoraChatWidget({ defaultProduct = null }) {
   const [confirmando, setConfirmando] = useState(false);
   const [pedidoCreado, setPedidoCreado] = useState(null);
   const [whatsappNumber, setWhatsappNumber] = useState('');
-  const [mensajes, setMensajes] = useState([
-    {
-      role: 'nora',
-      text: '¡Hola! Soy **Nora**, tu asesora de ventas en **Huerta Hogar** 👋\nContame qué electrodoméstico buscás o pasame tu **Código Postal** y te armo el mejor precio contado o en cuotas.',
-      quickReplies: ['Heladera No Frost', 'Lavarropas Inverter', 'Aire Split 3500W', '¿Cómo son los envíos?'],
-    },
-  ]);
+  const [mensajes, setMensajes] = useState(INITIAL_NORA_MESSAGES);
 
   const scrollRef = useRef(null);
+
+  useEffect(() => {
+    const cached = readNoraCache();
+    if (cached) {
+      setMensajes(cached.mensajes);
+      if (cached.cpActual) setCpActual(cached.cpActual);
+    }
+  }, []);
+
+  useEffect(() => {
+    writeNoraCache({ mensajes: mensajes.slice(-30), cpActual });
+  }, [mensajes, cpActual]);
 
   useEffect(() => {
     if (defaultProduct) setProductoActivo(defaultProduct);
@@ -68,7 +110,7 @@ export default function NoraChatWidget({ defaultProduct = null }) {
     }
   }, [mensajes, abierto]);
 
-  async function enviarMensaje(textoForzado = null, prodOverride = null, cpOverride = null) {
+  async function enviarMensaje(textoForzado = null, prodOverride = null, cpOverride = null, { skipUserBubble = false } = {}) {
     const text = String(textoForzado ?? input).trim();
     if (!text || enviando) return;
 
@@ -78,13 +120,19 @@ export default function NoraChatWidget({ defaultProduct = null }) {
     const nextCp = cpMatch ? cpMatch[1] : cp;
     if (nextCp) setCpActual(nextCp);
 
-    setInput('');
-    setMensajes((prev) => [...prev, { role: 'user', text }]);
+    if (!skipUserBubble) {
+      setInput('');
+      setMensajes((prev) => [...prev, { role: 'user', text }]);
+    } else {
+      setMensajes((prev) => prev.filter((m) => !m.retryText));
+    }
     setEnviando(true);
 
     try {
       const res = await apiFetch('/api/nora/chat', {
         method: 'POST',
+        retries: 1,
+        retryDelayMs: 2000,
         body: JSON.stringify({
           message: text,
           productSlug: prod?.slug || null,
@@ -115,7 +163,8 @@ export default function NoraChatWidget({ defaultProduct = null }) {
         ...prev,
         {
           role: 'nora',
-          text: 'Tuve un microcorte de conexión, pero podés seguir directo conmigo por WhatsApp tocando el botón de abajo.',
+          text: 'Tuve un microcorte de conexión, pero no perdí tu consulta. Podés reintentar ahora o seguir directo conmigo por WhatsApp.',
+          retryText: text,
           readyToClose: Boolean(prod),
         },
       ]);
@@ -229,6 +278,21 @@ export default function NoraChatWidget({ defaultProduct = null }) {
                 >
                   {m.text.replace(/\*\*/g, '')}
                 </div>
+
+                {/* Reintentar mensaje ante error transitorio sin perder el texto */}
+                {m.role === 'nora' && m.retryText && idx === mensajes.length - 1 && (
+                  <div className="mt-2 w-full max-w-[88%]">
+                    <button
+                      type="button"
+                      disabled={enviando}
+                      onClick={() => enviarMensaje(m.retryText, null, null, { skipUserBubble: true })}
+                      className="w-full py-2 px-3 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] disabled:bg-slate-300 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Reintentar consulta
+                    </button>
+                  </div>
+                )}
 
                 {/* Botones de cierre de venta */}
                 {m.role === 'nora' && m.readyToClose && (m.recommendedProduct || productoActivo) && (
