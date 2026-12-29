@@ -308,15 +308,17 @@ export default function NoraChatWidget({ defaultProduct = null }) {
                         {confirmando ? 'Registrando reserva...' : 'Confirmar pedido ahora'}
                       </button>
                     )}
-                    <a
-                      href={buildNoraWhatsAppUrl(m.recommendedProduct || productoActivo, cpActual, whatsappNumber)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-2.5 px-3 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white text-xs font-bold flex items-center justify-center gap-1.5"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      Seguir por WhatsApp con Nora
-                    </a>
+                    {buildNoraWhatsAppUrl(m.recommendedProduct || productoActivo, cpActual, whatsappNumber) && (
+                      <a
+                        href={buildNoraWhatsAppUrl(m.recommendedProduct || productoActivo, cpActual, whatsappNumber)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-3 rounded-xl bg-[#FF6B00] hover:bg-[#E55D00] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        Seguir por WhatsApp con Nora
+                      </a>
+                    )}
                   </div>
                 )}
 

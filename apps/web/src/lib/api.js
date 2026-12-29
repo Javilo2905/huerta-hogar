@@ -11,7 +11,7 @@ function normalizeApiUrl(raw) {
 }
 
 export const API_URL = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL);
-export const NORA_WHATSAPP = process.env.NEXT_PUBLIC_NORA_WHATSAPP || '5491155550199';
+export const NORA_WHATSAPP = (process.env.NEXT_PUBLIC_NORA_WHATSAPP || '').trim();
 export const SHORT_DOMAIN = 'huertahogar.ar';
 
 const DEFAULT_TIMEOUT_MS = 20000;
@@ -104,7 +104,8 @@ export async function apiFetch(path, options = {}) {
 }
 
 export function buildNoraWhatsAppUrl(producto = null, cp = '', phoneOverride = '') {
-  const phone = String(phoneOverride || NORA_WHATSAPP).replace(/\D/g, '') || NORA_WHATSAPP;
+  const phone = String(phoneOverride || NORA_WHATSAPP || '').replace(/\D/g, '');
+  if (!phone) return '';
   if (!producto) {
     const msg = 'Hola Nora! Quiero consultar por electrodomésticos en Huerta Hogar.';
     return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
@@ -119,35 +120,51 @@ export function buildNoraWhatsAppUrl(producto = null, cp = '', phoneOverride = '
   return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
 }
 
+export const DEFAULT_SHIPPING_CONFIG = {
+  caba_costo: 18000,
+  caba_demora: 'Entrega en 24 a 48 hs hábiles',
+  gba_costo: 24000,
+  gba_demora: 'Entrega en 24 a 72 hs hábiles',
+  interior_costo: 39000,
+  interior_demora: 'Despacho en 24 hs + tránsito 3 a 6 días hábiles',
+  envio_gratis_desde: 0,
+};
+
 /**
- * Simulador de envío por Código Postal (Argentina)
+ * Simulador de envío por Código Postal (Argentina) usando tarifas configurables del NOC.
  * CABA: 1000-1499 | GBA: 1600-1899 | Interior: resto
  */
-export function simularEnvioPorCP(cpRaw) {
+export function simularEnvioPorCP(cpRaw, shippingConfig = null, productPrice = 0) {
   const digits = String(cpRaw || '').replace(/\D/g, '');
   if (digits.length < 4) return null;
   const cp = Number(digits.slice(0, 4));
+  const cfg = { ...DEFAULT_SHIPPING_CONFIG, ...(shippingConfig || {}) };
+  const gratisDesde = Number(cfg.envio_gratis_desde || 0);
+  const esGratis = gratisDesde > 0 && Number(productPrice || 0) >= gratisDesde;
 
   if (cp >= 1000 && cp <= 1499) {
     return {
       zona: 'CABA — Envío coordinado Huerta Hogar',
-      demora: 'Entrega en 24 a 48 hs hábiles',
-      costo: 18000,
+      demora: cfg.caba_demora,
+      costo: esGratis ? 0 : Number(cfg.caba_costo || 0),
+      gratis: esGratis,
       tipo: 'propio',
     };
   }
   if (cp >= 1600 && cp <= 1899) {
     return {
       zona: 'GBA — Envío coordinado Huerta Hogar',
-      demora: 'Entrega en 24 a 72 hs hábiles',
-      costo: 24000,
+      demora: cfg.gba_demora,
+      costo: esGratis ? 0 : Number(cfg.gba_costo || 0),
+      gratis: esGratis,
       tipo: 'propio',
     };
   }
   return {
     zona: 'Interior del País — Despacho por Expreso / Transporte',
-    demora: 'Despacho en 24 hs + tránsito 3 a 6 días hábiles',
-    costo: 39000,
+    demora: cfg.interior_demora,
+    costo: esGratis ? 0 : Number(cfg.interior_costo || 0),
+    gratis: esGratis,
     tipo: 'interior',
   };
 }

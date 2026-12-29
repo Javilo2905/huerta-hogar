@@ -489,6 +489,16 @@ app.put('/api/settings', { preHandler: requireGerente }, async (req) => {
   return repo.updateStoreSettings(req.body || {});
 });
 
+app.get('/api/shipping-config', async () => repo.getShippingConfig());
+
+app.put('/api/shipping-config', { preHandler: requireGerente }, async (req) => {
+  return repo.updateShippingConfig(req.body || {});
+});
+
+app.patch('/api/shipping-config', { preHandler: requireGerente }, async (req) => {
+  return repo.updateShippingConfig(req.body || {});
+});
+
 // Importación masiva / upsert de catálogo por SKU (CSV)
 app.post('/api/products/import', { preHandler: requireGerente }, async (req, reply) => {
   const items = req.body?.items;

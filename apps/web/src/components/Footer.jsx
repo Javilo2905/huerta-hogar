@@ -8,10 +8,10 @@ import { apiFetch } from '../lib/api';
 
 const NEXORA_STORE_URL = 'https://nexora-store-app.vercel.app/?mode=standalone#ecosistema';
 const DEFAULT_SETTINGS = {
-  sales_phone: '+54 9 11 3171-7941',
-  admin_phone: '+54 9 11 6689-6008',
-  contact_email: 'nexoraone@nexativanews.com.ar',
-  whatsapp_number: '5491131717941',
+  sales_phone: '',
+  admin_phone: '',
+  contact_email: '',
+  whatsapp_number: '',
 };
 
 export default function Footer() {
@@ -63,39 +63,51 @@ export default function Footer() {
           <h3 className="font-display font-bold text-sm uppercase tracking-wider text-[#0B1F3A] mb-2.5">
             Contacto Directo
           </h3>
-          <ul className="text-sm text-[#475569] space-y-2">
-            <li>
-              <a
-                href={`tel:${salesTel}`}
-                className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
-              >
-                <Phone className="w-4 h-4 text-[#FF6B00] shrink-0" />
-                <span>
-                  <strong className="text-[#0B1F3A]">Ventas y soporte:</strong> {settings.sales_phone}
-                </span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={`tel:${adminTel}`}
-                className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
-              >
-                <Phone className="w-4 h-4 text-[#0B1F3A] shrink-0" />
-                <span>
-                  <strong className="text-[#0B1F3A]">Administración:</strong> {settings.admin_phone}
-                </span>
-              </a>
-            </li>
-            <li>
-              <a
-                href={`mailto:${settings.contact_email}`}
-                className="inline-flex items-center gap-2 max-w-full hover:text-[#FF6B00] transition-colors"
-              >
-                <Mail className="w-4 h-4 text-[#0B1F3A] shrink-0" />
-                <span className="break-all">{settings.contact_email}</span>
-              </a>
-            </li>
-          </ul>
+          {settings.sales_phone || settings.admin_phone || settings.contact_email ? (
+            <ul className="text-sm text-[#475569] space-y-2">
+              {settings.sales_phone && (
+                <li>
+                  <a
+                    href={`tel:${salesTel}`}
+                    className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
+                  >
+                    <Phone className="w-4 h-4 text-[#FF6B00] shrink-0" />
+                    <span>
+                      <strong className="text-[#0B1F3A]">Ventas y soporte:</strong> {settings.sales_phone}
+                    </span>
+                  </a>
+                </li>
+              )}
+              {settings.admin_phone && (
+                <li>
+                  <a
+                    href={`tel:${adminTel}`}
+                    className="inline-flex items-center gap-2 hover:text-[#FF6B00] transition-colors"
+                  >
+                    <Phone className="w-4 h-4 text-[#0B1F3A] shrink-0" />
+                    <span>
+                      <strong className="text-[#0B1F3A]">Administración:</strong> {settings.admin_phone}
+                    </span>
+                  </a>
+                </li>
+              )}
+              {settings.contact_email && (
+                <li>
+                  <a
+                    href={`mailto:${settings.contact_email}`}
+                    className="inline-flex items-center gap-2 max-w-full hover:text-[#FF6B00] transition-colors"
+                  >
+                    <Mail className="w-4 h-4 text-[#0B1F3A] shrink-0" />
+                    <span className="break-all">{settings.contact_email}</span>
+                  </a>
+                </li>
+              )}
+            </ul>
+          ) : (
+            <p className="text-sm text-[#64748B]">
+              Escribinos a través del chat de Nora para asesoramiento y compras.
+            </p>
+          )}
         </div>
 
         {/* QR Nexora Store */}
@@ -132,13 +144,17 @@ export default function Footer() {
             <span className="font-semibold text-[#0B1F3A] break-words">
               Huerta Hogar (huertahogar.com.ar · huertahogar.ar)
             </span>
-            <span className="hidden sm:inline text-slate-300">|</span>
-            <a
-              href={`mailto:${settings.contact_email}`}
-              className="hover:text-[#FF6B00] font-medium transition-colors break-all"
-            >
-              {settings.contact_email}
-            </a>
+            {settings.contact_email && (
+              <>
+                <span className="hidden sm:inline text-slate-300">|</span>
+                <a
+                  href={`mailto:${settings.contact_email}`}
+                  className="hover:text-[#FF6B00] font-medium transition-colors break-all"
+                >
+                  {settings.contact_email}
+                </a>
+              </>
+            )}
           </div>
           <div className="text-center sm:text-right text-[#64748B] break-words">
             © 2026 Nexora One · Asistente Nora — Todos los derechos reservados.

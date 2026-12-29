@@ -5,7 +5,7 @@
  */
 
 const DEFAULT_NEXORA_URL = process.env.NEXORA_ENGINE_URL || 'http://localhost:3020';
-const DEFAULT_NORA_WHATSAPP = process.env.NORA_WHATSAPP_NUMBER || '5491155550199';
+const DEFAULT_NORA_WHATSAPP = (process.env.NORA_WHATSAPP_NUMBER || '').trim();
 const SHORT_DOMAIN = process.env.SHORT_DOMAIN || 'https://huertahogar.ar';
 
 export function formatARS(amount) {
@@ -134,10 +134,10 @@ export function buildDeterministicNoraReply({ message, productSlug, cp, producto
   const lower = text.toLowerCase();
   const cuotas = config?.cuotas_sin_interes || 6;
   const descPct = config?.descuento_contado_pct || 10;
-  const salesPhone = storeSettings?.sales_phone || '+54 9 11 3171-7941';
-  const adminPhone = storeSettings?.admin_phone || '+54 9 11 6689-6008';
-  const contactEmail = storeSettings?.contact_email || 'nexoraone@nexativanews.com.ar';
-  const waNumber = storeSettings?.whatsapp_number || DEFAULT_NORA_WHATSAPP;
+  const salesPhone = String(storeSettings?.sales_phone || '').trim();
+  const adminPhone = String(storeSettings?.admin_phone || '').trim();
+  const contactEmail = String(storeSettings?.contact_email || '').trim();
+  const waNumber = String(storeSettings?.whatsapp_number || DEFAULT_NORA_WHATSAPP || '').replace(/\D/g, '');
 
   // 1. Detectar Código Postal en el mensaje o en el parámetro
   const cpMatch = text.match(/\b(\d{4})\b/);
@@ -153,14 +153,20 @@ export function buildDeterministicNoraReply({ message, productSlug, cp, producto
     lower.includes('mail') ||
     lower.includes('correo')
   ) {
+    const contactLines = [];
+    if (salesPhone) contactLines.push(`• **Ventas y soporte:** ${salesPhone}`);
+    if (adminPhone) contactLines.push(`• **Administración:** ${adminPhone}`);
+    if (contactEmail) contactLines.push(`• **Correo:** ${contactEmail}`);
+    if (waNumber) contactLines.push(`• **WhatsApp directo:** https://wa.me/${waNumber}`);
+
+    const reply =
+      contactLines.length > 0
+        ? `Podés comunicarte directamente con **Huerta Hogar**:\n${contactLines.join('\n')}`
+        : 'En este momento estamos habilitando nuestras líneas oficiales de atención. Podés dejarme tu consulta acá mismo en este chat o volver más tarde y con gusto te ayudo.';
+
     return {
       engine: 'nora-live-db',
-      reply:
-        `Podés comunicarte directamente con **Huerta Hogar**:\n` +
-        `• **Ventas y soporte:** ${salesPhone}\n` +
-        `• **Administración:** ${adminPhone}\n` +
-        `• **Correo:** ${contactEmail}\n` +
-        `• **WhatsApp directo:** https://wa.me/${waNumber}`,
+      reply,
       recommendedProduct: null,
       shippingEstimate: envio,
       readyToClose: false,

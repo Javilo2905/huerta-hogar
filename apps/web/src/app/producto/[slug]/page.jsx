@@ -13,23 +13,29 @@ export default function ProductDetailPage() {
   const { slug } = useParams();
   const [producto, setProducto] = useState(null);
   const [config, setConfig] = useState({ descuento_contado_pct: 10, cuotas_sin_interes: 6 });
+  const [shippingConfig, setShippingConfig] = useState(null);
   const [cp, setCp] = useState('');
   const [envio, setEnvio] = useState(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!slug) return;
-    Promise.all([apiFetch(`/api/productos/${slug}`), apiFetch('/api/config')])
-      .then(([prod, cfg]) => {
+    Promise.all([
+      apiFetch(`/api/productos/${slug}`),
+      apiFetch('/api/config'),
+      apiFetch('/api/shipping-config').catch(() => null),
+    ])
+      .then(([prod, cfg, shp]) => {
         setProducto(prod);
         setConfig(cfg);
+        if (shp) setShippingConfig(shp);
       })
       .catch((e) => setError(e.message));
   }, [slug]);
 
   function handleCalcularEnvio(e) {
     e.preventDefault();
-    setEnvio(simularEnvioPorCP(cp));
+    setEnvio(simularEnvioPorCP(cp, shippingConfig, producto?.precio_contado || 0));
   }
 
   function abrirNoraConProducto() {
@@ -138,8 +144,18 @@ export default function ProductDetailPage() {
                       </div>
                       <div className="mt-1 text-[#475569] flex items-center justify-between">
                         <span>{envio.demora}</span>
-                        <strong className="text-[#0B1F3A]">{formatARS(envio.costo)}</strong>
+                        <strong className="text-[#0B1F3A]">
+                          {envio.gratis ? '¡Envío gratis!' : formatARS(envio.costo)}
+                        </strong>
                       </div>
+                      {producto && (
+                        <div className="mt-1.5 pt-1.5 border-t border-emerald-200/70 text-xs text-[#475569] flex items-center justify-between">
+                          <span>Total estimado contado + envío</span>
+                          <strong className="text-[#0B1F3A]">
+                            {formatARS(Number(producto.precio_contado || 0) + Number(envio.costo || 0))}
+                          </strong>
+                        </div>
+                      )}
                     </div>
                   )}
                 </form>

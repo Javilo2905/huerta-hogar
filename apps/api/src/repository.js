@@ -51,10 +51,21 @@ const memOperadores = [
 ];
 
 const memStoreSettings = {
-  sales_phone: '+54 9 11 3171-7941',
-  admin_phone: '+54 9 11 6689-6008',
-  contact_email: 'nexoraone@nexativanews.com.ar',
-  whatsapp_number: process.env.NORA_WHATSAPP_NUMBER || '5491131717941',
+  sales_phone: '',
+  admin_phone: '',
+  contact_email: '',
+  whatsapp_number: '',
+  updated_at: new Date().toISOString(),
+};
+
+const memShippingConfig = {
+  caba_costo: 18000,
+  caba_demora: 'Entrega en 24 a 48 hs hábiles',
+  gba_costo: 24000,
+  gba_demora: 'Entrega en 24 a 72 hs hábiles',
+  interior_costo: 39000,
+  interior_demora: 'Despacho en 24 hs + tránsito 3 a 6 días hábiles',
+  envio_gratis_desde: 0,
   updated_at: new Date().toISOString(),
 };
 
@@ -90,7 +101,7 @@ function mapConfigRow(row) {
     comision_vendedor_pct: toNum(row.comision_vendedor_pct, 3.5),
     comision_base: row.comision_base || 'venta_neta',
     cuotas_sin_interes: toNum(row.cuotas_sin_interes, 6),
-    whatsapp_nora_numero: row.whatsapp_nora_numero || process.env.NORA_WHATSAPP_NUMBER || '5491155550199',
+    whatsapp_nora_numero: row.whatsapp_nora_numero || '',
     updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
   };
 }
@@ -218,26 +229,58 @@ async function ensureSeedIfEmpty(logger) {
       );
     }
 
-    // Asegurar tabla store_settings automáticamente en Neon/PostgreSQL
+    // Asegurar tabla store_settings automáticamente en Neon/PostgreSQL (vacía por defecto)
     await query(`
       CREATE TABLE IF NOT EXISTS store_settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
-        sales_phone TEXT NOT NULL DEFAULT '+54 9 11 3171-7941',
-        admin_phone TEXT NOT NULL DEFAULT '+54 9 11 6689-6008',
-        contact_email TEXT NOT NULL DEFAULT 'nexoraone@nexativanews.com.ar',
-        whatsapp_number TEXT NOT NULL DEFAULT '5491131717941',
+        sales_phone TEXT NOT NULL DEFAULT '',
+        admin_phone TEXT NOT NULL DEFAULT '',
+        contact_email TEXT NOT NULL DEFAULT '',
+        whatsapp_number TEXT NOT NULL DEFAULT '',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
     await query(
       `INSERT INTO store_settings (id, sales_phone, admin_phone, contact_email, whatsapp_number)
-       VALUES (1, $1, $2, $3, $4)
+       VALUES (1, '', '', '', '')
+       ON CONFLICT (id) DO NOTHING`
+    );
+    // Limpiar datos legados de Carale si quedaron persistidos en DB
+    await query(
+      `UPDATE store_settings
+       SET sales_phone = CASE WHEN sales_phone = '+54 9 11 3171-7941' THEN '' ELSE sales_phone END,
+           admin_phone = CASE WHEN admin_phone = '+54 9 11 6689-6008' THEN '' ELSE admin_phone END,
+           contact_email = CASE WHEN contact_email = 'nexoraone@nexativanews.com.ar' THEN '' ELSE contact_email END,
+           whatsapp_number = CASE WHEN whatsapp_number IN ('5491131717941', '5491155550199') THEN '' ELSE whatsapp_number END
+       WHERE id = 1`
+    ).catch(() => {});
+
+    // Asegurar tabla shipping_config automáticamente en Neon/PostgreSQL
+    await query(`
+      CREATE TABLE IF NOT EXISTS shipping_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        caba_costo NUMERIC(12,2) NOT NULL DEFAULT 18000,
+        caba_demora TEXT NOT NULL DEFAULT 'Entrega en 24 a 48 hs hábiles',
+        gba_costo NUMERIC(12,2) NOT NULL DEFAULT 24000,
+        gba_demora TEXT NOT NULL DEFAULT 'Entrega en 24 a 72 hs hábiles',
+        interior_costo NUMERIC(12,2) NOT NULL DEFAULT 39000,
+        interior_demora TEXT NOT NULL DEFAULT 'Despacho en 24 hs + tránsito 3 a 6 días hábiles',
+        envio_gratis_desde NUMERIC(12,2) NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await query(
+      `INSERT INTO shipping_config (id, caba_costo, caba_demora, gba_costo, gba_demora, interior_costo, interior_demora, envio_gratis_desde)
+       VALUES (1, $1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (id) DO NOTHING`,
       [
-        memStoreSettings.sales_phone,
-        memStoreSettings.admin_phone,
-        memStoreSettings.contact_email,
-        memStoreSettings.whatsapp_number,
+        memShippingConfig.caba_costo,
+        memShippingConfig.caba_demora,
+        memShippingConfig.gba_costo,
+        memShippingConfig.gba_demora,
+        memShippingConfig.interior_costo,
+        memShippingConfig.interior_demora,
+        memShippingConfig.envio_gratis_desde,
       ]
     );
 
@@ -1296,10 +1339,10 @@ export async function getStoreSettings() {
     if (res.rows.length === 0) return { ...memStoreSettings };
     const row = res.rows[0];
     return {
-      sales_phone: row.sales_phone || memStoreSettings.sales_phone,
-      admin_phone: row.admin_phone || memStoreSettings.admin_phone,
-      contact_email: row.contact_email || memStoreSettings.contact_email,
-      whatsapp_number: row.whatsapp_number || memStoreSettings.whatsapp_number,
+      sales_phone: row.sales_phone ?? '',
+      admin_phone: row.admin_phone ?? '',
+      contact_email: row.contact_email ?? '',
+      whatsapp_number: row.whatsapp_number ?? '',
       updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
     };
   } catch {
@@ -1310,13 +1353,13 @@ export async function getStoreSettings() {
 export async function updateStoreSettings(body = {}) {
   const current = await getStoreSettings();
   const next = {
-    sales_phone: String(body.sales_phone ?? current.sales_phone).trim() || memStoreSettings.sales_phone,
-    admin_phone: String(body.admin_phone ?? current.admin_phone).trim() || memStoreSettings.admin_phone,
-    contact_email: String(body.contact_email ?? current.contact_email).trim() || memStoreSettings.contact_email,
+    sales_phone: body.sales_phone !== undefined ? String(body.sales_phone).trim() : current.sales_phone,
+    admin_phone: body.admin_phone !== undefined ? String(body.admin_phone).trim() : current.admin_phone,
+    contact_email: body.contact_email !== undefined ? String(body.contact_email).trim() : current.contact_email,
     whatsapp_number:
-      String(body.whatsapp_number ?? current.whatsapp_number)
-        .replace(/\D/g, '')
-        .trim() || memStoreSettings.whatsapp_number,
+      body.whatsapp_number !== undefined
+        ? String(body.whatsapp_number).replace(/\D/g, '').trim()
+        : current.whatsapp_number,
   };
 
   if (!useDb) {
@@ -1345,10 +1388,88 @@ export async function updateStoreSettings(body = {}) {
 
   const row = res.rows[0];
   return {
-    sales_phone: row.sales_phone,
-    admin_phone: row.admin_phone,
-    contact_email: row.contact_email,
-    whatsapp_number: row.whatsapp_number,
+    sales_phone: row.sales_phone ?? '',
+    admin_phone: row.admin_phone ?? '',
+    contact_email: row.contact_email ?? '',
+    whatsapp_number: row.whatsapp_number ?? '',
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+  };
+}
+
+// ============================================================================
+// TARIFAS DE ENVÍO CONFIGURABLES (shipping_config)
+// ============================================================================
+export async function getShippingConfig() {
+  if (!useDb) return { ...memShippingConfig };
+  try {
+    const res = await query('SELECT * FROM shipping_config WHERE id = 1');
+    if (res.rows.length === 0) return { ...memShippingConfig };
+    const row = res.rows[0];
+    return {
+      caba_costo: toNum(row.caba_costo, memShippingConfig.caba_costo),
+      caba_demora: row.caba_demora || memShippingConfig.caba_demora,
+      gba_costo: toNum(row.gba_costo, memShippingConfig.gba_costo),
+      gba_demora: row.gba_demora || memShippingConfig.gba_demora,
+      interior_costo: toNum(row.interior_costo, memShippingConfig.interior_costo),
+      interior_demora: row.interior_demora || memShippingConfig.interior_demora,
+      envio_gratis_desde: toNum(row.envio_gratis_desde, 0),
+      updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
+    };
+  } catch {
+    return { ...memShippingConfig };
+  }
+}
+
+export async function updateShippingConfig(body = {}) {
+  const current = await getShippingConfig();
+  const next = {
+    caba_costo: Math.max(0, toNum(body.caba_costo, current.caba_costo)),
+    caba_demora: String(body.caba_demora ?? current.caba_demora).trim() || memShippingConfig.caba_demora,
+    gba_costo: Math.max(0, toNum(body.gba_costo, current.gba_costo)),
+    gba_demora: String(body.gba_demora ?? current.gba_demora).trim() || memShippingConfig.gba_demora,
+    interior_costo: Math.max(0, toNum(body.interior_costo, current.interior_costo)),
+    interior_demora: String(body.interior_demora ?? current.interior_demora).trim() || memShippingConfig.interior_demora,
+    envio_gratis_desde: Math.max(0, toNum(body.envio_gratis_desde, current.envio_gratis_desde)),
+  };
+
+  if (!useDb) {
+    Object.assign(memShippingConfig, next, { updated_at: new Date().toISOString() });
+    return { ...memShippingConfig };
+  }
+
+  const res = await query(
+    `INSERT INTO shipping_config (id, caba_costo, caba_demora, gba_costo, gba_demora, interior_costo, interior_demora, envio_gratis_desde, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       caba_costo = EXCLUDED.caba_costo,
+       caba_demora = EXCLUDED.caba_demora,
+       gba_costo = EXCLUDED.gba_costo,
+       gba_demora = EXCLUDED.gba_demora,
+       interior_costo = EXCLUDED.interior_costo,
+       interior_demora = EXCLUDED.interior_demora,
+       envio_gratis_desde = EXCLUDED.envio_gratis_desde,
+       updated_at = NOW()
+     RETURNING *`,
+    [
+      next.caba_costo,
+      next.caba_demora,
+      next.gba_costo,
+      next.gba_demora,
+      next.interior_costo,
+      next.interior_demora,
+      next.envio_gratis_desde,
+    ]
+  );
+
+  const row = res.rows[0];
+  return {
+    caba_costo: toNum(row.caba_costo, next.caba_costo),
+    caba_demora: row.caba_demora || next.caba_demora,
+    gba_costo: toNum(row.gba_costo, next.gba_costo),
+    gba_demora: row.gba_demora || next.gba_demora,
+    interior_costo: toNum(row.interior_costo, next.interior_costo),
+    interior_demora: row.interior_demora || next.interior_demora,
+    envio_gratis_desde: toNum(row.envio_gratis_desde, next.envio_gratis_desde),
     updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at,
   };
 }

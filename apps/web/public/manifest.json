@@ -1,6 +1,6 @@
 {
   "name": "Huerta Hogar - NOC",
-  "short_name": "Huerta Hogar NOC",
+  "short_name": "HH NOC",
   "description": "Panel NOC de Huerta Hogar: ventas, WhatsApp con Nora, placas y gestión operativa.",
   "start_url": "/admin/ventas",
   "scope": "/",

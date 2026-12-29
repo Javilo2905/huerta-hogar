@@ -10,6 +10,7 @@ import {
   Package,
   Sliders,
   Phone,
+  Truck,
 } from 'lucide-react';
 import AdminGuard from '../../../components/AdminGuard';
 import CatalogImporter from '../../../components/CatalogImporter';
@@ -24,6 +25,7 @@ export default function AdminGerenciaPage() {
   const [comisiones, setComisiones] = useState(null);
   const [config, setConfig] = useState(null);
   const [settings, setSettings] = useState(null);
+  const [shippingConfig, setShippingConfig] = useState(null);
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
   const [demoSummary, setDemoSummary] = useState(null);
@@ -32,13 +34,14 @@ export default function AdminGerenciaPage() {
 
   async function cargar() {
     try {
-      const [stk, cja, coms, cfg, demo, stg, prods, cats] = await Promise.all([
+      const [stk, cja, coms, cfg, demo, stg, shp, prods, cats] = await Promise.all([
         apiFetch('/api/stock/valorizado'),
         apiFetch('/api/caja'),
         apiFetch('/api/comisiones'),
         apiFetch('/api/config'),
         apiFetch('/api/demo/summary'),
         apiFetch('/api/settings'),
+        apiFetch('/api/shipping-config'),
         apiFetch('/api/productos'),
         apiFetch('/api/categorias'),
       ]);
@@ -48,6 +51,7 @@ export default function AdminGerenciaPage() {
       setConfig(cfg);
       setDemoSummary(demo);
       setSettings(stg);
+      setShippingConfig(shp);
       setProductos(prods);
       setCategorias(cats);
     } catch (e) {
@@ -92,6 +96,20 @@ export default function AdminGerenciaPage() {
       });
       setSettings(updated);
       setMensaje('Datos de contacto de la tienda actualizados correctamente.');
+    } catch (err) {
+      setMensaje(`Error: ${err.message}`);
+    }
+  }
+
+  async function handleGuardarShipping(e) {
+    e.preventDefault();
+    try {
+      const updated = await apiFetch('/api/shipping-config', {
+        method: 'PUT',
+        body: JSON.stringify(shippingConfig),
+      });
+      setShippingConfig(updated);
+      setMensaje('Tarifas de envío actualizadas correctamente.');
     } catch (err) {
       setMensaje(`Error: ${err.message}`);
     }
@@ -377,32 +395,32 @@ export default function AdminGerenciaPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
               <div>
-                <label className="block text-xs font-bold text-[#475569] mb-1">Ventas y soporte</label>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Teléfono / WhatsApp ventas</label>
                 <input
                   type="text"
-                  required
-                  value={settings.sales_phone}
+                  value={settings.sales_phone || ''}
                   onChange={(e) => setSettings({ ...settings, sales_phone: e.target.value })}
+                  placeholder="Ej: +54 9 11 ..."
                   className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-[#475569] mb-1">Administración</label>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Soporte / Administración (opcional)</label>
                 <input
                   type="text"
-                  required
-                  value={settings.admin_phone}
+                  value={settings.admin_phone || ''}
                   onChange={(e) => setSettings({ ...settings, admin_phone: e.target.value })}
+                  placeholder="Opcional"
                   className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-[#475569] mb-1">Correo de contacto</label>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Correo electrónico de contacto</label>
                 <input
                   type="email"
-                  required
-                  value={settings.contact_email}
+                  value={settings.contact_email || ''}
                   onChange={(e) => setSettings({ ...settings, contact_email: e.target.value })}
+                  placeholder="contacto@huertahogar.com.ar"
                   className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
                 />
               </div>
@@ -410,10 +428,9 @@ export default function AdminGerenciaPage() {
                 <label className="block text-xs font-bold text-[#475569] mb-1">WhatsApp de Nora (solo dígitos)</label>
                 <input
                   type="text"
-                  required
-                  value={settings.whatsapp_number}
+                  value={settings.whatsapp_number || ''}
                   onChange={(e) => setSettings({ ...settings, whatsapp_number: e.target.value })}
-                  placeholder="5491131717941"
+                  placeholder="Ej: 54911..."
                   className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
                 />
               </div>
@@ -422,6 +439,78 @@ export default function AdminGerenciaPage() {
                 className="py-2.5 px-4 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] text-white font-bold text-sm"
               >
                 Guardar contacto
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Envíos / Tarifas editables */}
+        {shippingConfig && (
+          <form
+            onSubmit={handleGuardarShipping}
+            className="bg-white rounded-2xl border border-[#E2E8F0] p-5"
+          >
+            <div className="flex items-center gap-2 mb-4">
+              <Truck className="w-5 h-5 text-[#FF6B00]" />
+              <div>
+                <h2 className="font-display font-bold text-base text-[#0B1F3A]">
+                  Envíos / Tarifas
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Tarifas en ARS aplicadas en tiempo real en el calculador por Código Postal de la tienda.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">CABA (CP 1000–1499) ARS</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={shippingConfig.caba_costo ?? 0}
+                  onChange={(e) => setShippingConfig({ ...shippingConfig, caba_costo: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">GBA (CP 1600–1899) ARS</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={shippingConfig.gba_costo ?? 0}
+                  onChange={(e) => setShippingConfig({ ...shippingConfig, gba_costo: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Interior del país ARS</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={shippingConfig.interior_costo ?? 0}
+                  onChange={(e) => setShippingConfig({ ...shippingConfig, interior_costo: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#475569] mb-1">Envío gratis desde (0 = off)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10000}
+                  value={shippingConfig.envio_gratis_desde ?? 0}
+                  onChange={(e) => setShippingConfig({ ...shippingConfig, envio_gratis_desde: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold"
+                />
+              </div>
+              <button
+                type="submit"
+                className="py-2.5 px-4 rounded-xl bg-[#0B1F3A] hover:bg-[#132F57] text-white font-bold text-sm"
+              >
+                Guardar cambios
               </button>
             </div>
           </form>
