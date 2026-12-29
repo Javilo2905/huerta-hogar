@@ -1,14 +1,66 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Smartphone, Image as ImageIcon, BarChart3, LogOut, ExternalLink, MessageCircle } from 'lucide-react';
+import { Smartphone, Image as ImageIcon, BarChart3, LogOut, ExternalLink, MessageCircle, Download } from 'lucide-react';
 import HuertaHogarLogo from './HuertaHogarLogo';
 import { clearAdminSession } from '../lib/auth';
 
 export default function AdminNavbar({ user }) {
   const pathname = usePathname();
   const router = useRouter();
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    function handleBeforeInstallPrompt(e) {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    }
+
+    function handleAppInstalled() {
+      setDeferredPrompt(null);
+    }
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  async function handleInstallNoc() {
+    if (deferredPrompt) {
+      try {
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+        setDeferredPrompt(null);
+        return;
+      } catch {
+        setDeferredPrompt(null);
+      }
+    }
+
+    // Fallback directo: descarga acceso directo Windows (.url) al NOC actual
+    const targetPath = pathname && pathname.startsWith('/admin') ? pathname : '/admin/ventas';
+    const targetUrl = `${window.location.origin}${targetPath}`;
+    const content = `[InternetShortcut]\r\nURL=${targetUrl}\r\n`;
+    const blob = new Blob([content], { type: 'application/internet-shortcut;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'Huerta Hogar NOC.url';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
 
   const items = [
     { href: '/admin/ventas', label: 'Ventas (PWA)', icon: Smartphone, roles: ['vendedor', 'gerente'] },
@@ -53,7 +105,17 @@ export default function AdminNavbar({ user }) {
           })}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleInstallNoc}
+            title="Instalar o descargar acceso directo del NOC para PC"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
+          >
+            <Download className="w-4 h-4 shrink-0" />
+            <span className="hidden lg:inline">Descargar NOC para PC</span>
+            <span className="lg:hidden">NOC PC</span>
+          </button>
           <Link
             href="/"
             className="hidden md:flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-white/10"
